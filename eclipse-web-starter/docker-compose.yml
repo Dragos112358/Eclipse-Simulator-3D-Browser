@@ -1,0 +1,19 @@
+services:
+  eclipse-web:
+    build:
+      context: .
+      args:
+        VITE_CESIUM_ION_TOKEN: ${VITE_CESIUM_ION_TOKEN:-}
+    ports:
+      - "8000:8000"
+    environment:
+      ECLIPSE_DATA_DIR: /opt/eclipse/data
+      ECLIPSE_ORIGINAL_SERVER: /opt/eclipse/original/Server.py
+      ECLIPSE_FRONTEND_DIR: /opt/eclipse/static
+      ECLIPSE_EPHEMERIS: de440.bsp
+      ECLIPSE_FINALS_FILE: finals2000A.all
+      ECLIPSE_ALLOW_DOWNLOAD: "0"
+      CORS_ORIGINS: http://localhost:8000
+    volumes:
+      - ${ECLIPSE_DATA_DIR_HOST:-./data}:/opt/eclipse/data:ro
+    restart: unless-stopped

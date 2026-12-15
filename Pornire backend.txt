@@ -1,0 +1,9 @@
+Pornire backend:
+cd backend
+python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+
+Pornire frontend cu compilare:
+cd /mnt/c/Users/Gaby/Desktop/Proiect_Eclipsa_desktop/eclipse-web-starter/frontend
+
+npm run build
+npm run dev -- --host 127.0.0.1

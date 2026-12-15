@@ -1,0 +1,11 @@
+.git
+.github
+**/node_modules
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/dist
+data
+*.bsp
+finals2000A.all
+*.pt
