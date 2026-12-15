@@ -384,3 +384,71 @@
   .main-menu-panel { top: 78px; max-height: calc(100dvh - 88px); }
   .main-menu-entry { min-height: 43px; font-size: 13px; }
 }
+
+
+/* Time Control: calendar, dual clocks and reversible simulation playback. */
+.time-control-panel {
+  position: absolute; z-index: 18; top: 50%; left: 50%; display: flex; flex-direction: column;
+  width: min(520px, calc(100vw - 32px)); max-height: calc(100dvh - 38px);
+  transform: translate(-50%, -50%); overflow: hidden; border: 1px solid rgba(126,166,199,.62);
+  border-radius: 5px; background: rgba(15,22,32,.97); color: #eef4fa;
+  box-shadow: 0 22px 65px rgba(0,0,0,.58); backdrop-filter: blur(13px); font-family: 'DM Sans',sans-serif;
+}
+.time-control-header {
+  min-height: 67px; display: flex; align-items: flex-start; justify-content: space-between; gap: 14px;
+  padding: 14px 17px 11px; border-bottom: 1px solid rgba(155,190,218,.22);
+  background: linear-gradient(110deg,rgba(28,55,80,.92),rgba(20,29,43,.96));
+}
+.time-control-kicker { color: #79b7d8; font: 800 8px ui-monospace,monospace; letter-spacing: .16em; }
+.time-control-header h2 { margin: 4px 0 2px; font-size: 17px; font-weight: 850; letter-spacing: .06em; }
+.time-control-header p { margin: 0; color: #94a8b8; font-size: 9px; }
+.time-control-close { width: 29px; min-width: 29px; height: 29px; border: 1px solid #86434a; border-radius: 3px; background: #9e252d; color: white; font: 800 19px/1 Arial; cursor: pointer; }
+.time-control-content { min-height: 0; flex: 1 1 auto; overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; scrollbar-width: thin; scrollbar-color: #536b81 #111a24; }
+.time-control-card { padding: 11px 12px; border: 1px solid rgba(119,151,177,.25); border-radius: 4px; background: rgba(31,40,52,.76); }
+.time-control-section-title { display: flex; align-items: center; gap: 9px; margin-bottom: 9px; color: #e4edf4; font: 800 9px ui-monospace,monospace; letter-spacing: .08em; }
+.time-control-section-title span { display: grid; place-items: center; width: 19px; height: 19px; border-radius: 3px; background: #24465d; color: #82c9e8; font-size: 8px; }
+.time-calendar-heading { display: flex; align-items: center; justify-content: space-between; padding: 0 3px 8px; }
+.time-calendar-heading strong { color: #dce8f1; font: 800 12px ui-monospace,monospace; }
+.time-calendar-heading button { width: 27px; height: 25px; border: 1px solid #40566b; border-radius: 3px; background: #172635; color: #c9e3f2; font-size: 18px; line-height: 1; cursor: pointer; }
+.time-calendar-grid { display: grid; grid-template-columns: repeat(7,minmax(0,1fr)); gap: 3px; }
+.time-calendar-weekday { padding: 4px 0; color: #7d94a6; text-align: center; font: 800 8px ui-monospace,monospace; }
+.time-calendar-grid button { min-height: 26px; border: 1px solid transparent; border-radius: 3px; background: rgba(9,16,24,.55); color: #c9d6df; cursor: pointer; font: 10px ui-monospace,monospace; }
+.time-calendar-grid button:hover { border-color: #568ba8; background: #1d3b50; }
+.time-calendar-grid button.selected { border-color: #69c5df; background: #275b73; color: white; font-weight: 900; }
+.time-calendar-empty { min-height: 26px; }
+.time-date-inputs { display: grid; grid-template-columns: 1fr 1fr 1.5fr; gap: 7px; margin-top: 9px; }
+.time-date-inputs label { display: flex; flex-direction: column; gap: 4px; color: #8ca1b1; font: 800 7px ui-monospace,monospace; letter-spacing: .08em; }
+.time-date-inputs input,.time-control-clock-inputs input,.time-speed-control input { min-width: 0; height: 31px; border: 1px solid #3b4b5a; border-radius: 3px; background: #101923; color: #f0f5f8; padding: 0 7px; text-align: center; font: 700 12px ui-monospace,monospace; }
+.time-control-time-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+.time-control-time-column { padding: 9px; border: 1px solid rgba(125,155,178,.18); border-radius: 3px; background: rgba(7,14,22,.35); }
+.time-control-field-title { margin-bottom: 6px; color: #96a9b9; font: 800 8px ui-monospace,monospace; letter-spacing: .1em; }
+.time-control-clock-inputs { display: grid; grid-template-columns: 1fr 7px 1fr 7px 1fr; align-items: center; gap: 3px; }
+.time-control-clock-inputs input { width: 100%; padding: 0 2px; font-size: 15px; }
+.time-control-clock-inputs b { color: #7d96a9; text-align: center; }
+.time-control-time-column button,.time-control-apply-date { width: 100%; min-height: 29px; margin-top: 7px; border: 1px solid #3d6784; border-radius: 3px; background: #24445b; color: #dcedf6; cursor: pointer; font: 800 7px ui-monospace,monospace; letter-spacing: .04em; }
+.time-control-apply-local { background: #4a3c22 !important; border-color: #8d7442 !important; }
+.time-control-apply-utc { background: #1d4353 !important; border-color: #367d93 !important; }
+.time-control-offset { margin-top: 8px; color: #75c4d2; font: 800 7px ui-monospace,monospace; letter-spacing: .04em; }
+.time-control-note { margin: 5px 0 0; color: #7f909c; font-size: 8px; line-height: 1.4; }
+.time-control-apply-date { min-height: 32px; margin-top: 9px; background: #244e76; border-color: #3b79a5; }
+.time-speed-control-row { display: grid; grid-template-columns: 54px minmax(0,1fr) 54px; gap: 7px; align-items: center; }
+.time-speed-control-row > button { min-height: 32px; border: 1px solid #465666; border-radius: 3px; background: #222b35; color: #dce9f1; cursor: pointer; font: 900 12px ui-monospace,monospace; }
+.time-speed-control-row label { display: flex; flex-direction: column; gap: 4px; color: #8fa3b3; font: 800 7px ui-monospace,monospace; }
+.time-speed-control-row input { width: 100%; height: 32px; text-align: center; }
+.time-control-playback { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 5px; margin-top: 9px; }
+.time-control-playback button { min-height: 34px; border: 1px solid #47515c; border-radius: 3px; background: #282f37; color: #dce7ed; cursor: pointer; font: 800 9px ui-monospace,monospace; }
+.time-control-playback button.active.reverse { background: #75551f; border-color: #b28a37; }
+.time-control-playback button.active.pause { background: #792d35; border-color: #b34a55; }
+.time-control-playback button.active.forward { background: #24633f; border-color: #3da96a; }
+.time-control-current { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 8px; padding: 8px; border-radius: 3px; background: rgba(7,14,22,.55); }
+.time-control-current span { color: #768c9e; font: 800 7px ui-monospace,monospace; }
+.time-control-current strong { color: #67d5e8; font: 800 9px ui-monospace,monospace; }
+.time-control-error { padding: 8px 10px; border: 1px solid #84434a; border-radius: 3px; background: rgba(105,28,37,.22); color: #ffb6bc; font: 8px ui-monospace,monospace; }
+.time-control-footer { min-height: 39px; display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 12px; border-top: 1px solid rgba(155,190,218,.18); background: #111b26; }
+.time-control-footer span { color: #647d90; font: 6px ui-monospace,monospace; letter-spacing: .08em; }
+.time-control-footer button { min-width: 78px; min-height: 28px; border: 1px solid #438565; border-radius: 3px; background: #275b42; color: white; font: 800 7px ui-monospace,monospace; cursor: pointer; }
+@media (max-width: 600px) {
+  .time-control-panel { width: calc(100vw - 14px); max-height: calc(100dvh - 14px); }
+  .time-control-time-grid { grid-template-columns: 1fr; }
+  .time-control-current { align-items: flex-start; flex-direction: column; }
+}

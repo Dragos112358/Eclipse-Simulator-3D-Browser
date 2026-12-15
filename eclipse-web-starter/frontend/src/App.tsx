@@ -33,6 +33,7 @@ import {
 } from 'cesium';
 import { calculateLocal, calculatePath, type EclipseResult } from './api';
 import { EclipseCatalog } from './components/eclipse-catalog/EclipseCatalog';
+import { LocationPlacement } from './components/location-placement/LocationPlacement';
 import type { EclipseCatalogEvent, EclipseCityRow } from './components/eclipse-catalog/types';
 import './simulator-menus.css';
 
@@ -460,7 +461,24 @@ export default function App() {
   const [eclipsePanelOpen, setEclipsePanelOpen] = useState(false);
   const [eclipseCalculatorOpen, setEclipseCalculatorOpen] = useState(false);
   const [mainMenuOpen, setMainMenuOpen] = useState(false);
+  const [locationPlacementOpen, setLocationPlacementOpen] = useState(false);
   const [activeMainMenuEntry, setActiveMainMenuEntry] = useState('catalog');
+  const [timeControlOpen, setTimeControlOpen] = useState(false);
+  const [dayInput, setDayInput] = useState('12');
+  const [monthInput, setMonthInput] = useState('08');
+  const [yearInput, setYearInput] = useState('2026');
+  const [calendarMonth, setCalendarMonth] = useState(7);
+  const [calendarYear, setCalendarYear] = useState(2026);
+  const [timeLocalHour, setTimeLocalHour] = useState('12');
+  const [timeLocalMinute, setTimeLocalMinute] = useState('00');
+  const [timeLocalSecond, setTimeLocalSecond] = useState('00');
+  const [timeUtcHour, setTimeUtcHour] = useState('12');
+  const [timeUtcMinute, setTimeUtcMinute] = useState('00');
+  const [timeUtcSecond, setTimeUtcSecond] = useState('00');
+  const [timeOffsetLabel, setTimeOffsetLabel] = useState('UTC+00:00:00');
+  const [timeSpeedInput, setTimeSpeedInput] = useState('300');
+  const [timeDirection, setTimeDirection] = useState<'forward' | 'reverse' | 'pause'>('pause');
+  const [timeError, setTimeError] = useState('');
   const [localCircumstancesOpen, setLocalCircumstancesOpen] = useState(false);
   const [localCircumstancesLoading, setLocalCircumstancesLoading] = useState(false);
   const [localCircumstancesError, setLocalCircumstancesError] = useState('');
@@ -490,14 +508,190 @@ export default function App() {
     setEclipsePanelOpen(false);
   }, []);
 
+  const formatClockFields = useCallback((instant: Date, longitude: number) => {
+    const solarOffsetSeconds = Math.round(longitude * 240);
+    const solarDate = new Date(instant.getTime() + solarOffsetSeconds * 1000);
+    setTimeUtcHour(String(instant.getUTCHours()).padStart(2, '0'));
+    setTimeUtcMinute(String(instant.getUTCMinutes()).padStart(2, '0'));
+    setTimeUtcSecond(String(instant.getUTCSeconds()).padStart(2, '0'));
+    setTimeLocalHour(String(solarDate.getUTCHours()).padStart(2, '0'));
+    setTimeLocalMinute(String(solarDate.getUTCMinutes()).padStart(2, '0'));
+    setTimeLocalSecond(String(solarDate.getUTCSeconds()).padStart(2, '0'));
+    const absOffset = Math.abs(solarOffsetSeconds);
+    const sign = solarOffsetSeconds >= 0 ? '+' : '-';
+    const hh = Math.floor(absOffset / 3600);
+    const mm = Math.floor((absOffset % 3600) / 60);
+    const ss = absOffset % 60;
+    setTimeOffsetLabel(`UTC${sign}${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')} · MEAN SOLAR OFFSET`);
+  }, []);
+
+  const setViewerInstant = useCallback((instant: Date, pauseAfterApply = true) => {
+    const viewer = viewerRef.current;
+    if (!viewer || viewer.isDestroyed() || Number.isNaN(instant.getTime())) return false;
+    viewer.clock.currentTime = JulianDate.fromDate(instant);
+    if (pauseAfterApply) {
+      viewer.clock.multiplier = 0;
+      viewer.clock.shouldAnimate = false;
+      clockPlayingRef.current = false;
+      setPlaying(false);
+      setTimeDirection('pause');
+    }
+    const iso = instant.toISOString().replace('T', ' ').replace('.000Z', ' UTC');
+    setSimulationTime(iso);
+    setDate(`${String(instant.getUTCFullYear()).padStart(4, '0')}-${String(instant.getUTCMonth() + 1).padStart(2, '0')}-${String(instant.getUTCDate()).padStart(2, '0')}`);
+    setHour(String(instant.getUTCHours()));
+    setMinute(String(instant.getUTCMinutes()));
+    setDayInput(String(instant.getUTCDate()).padStart(2, '0'));
+    setMonthInput(String(instant.getUTCMonth() + 1).padStart(2, '0'));
+    setYearInput(String(instant.getUTCFullYear()));
+    setCalendarMonth(instant.getUTCMonth());
+    setCalendarYear(instant.getUTCFullYear());
+    const longitude = droneStateRef.current?.longitude ?? droneTelemetry.longitude;
+    formatClockFields(instant, longitude);
+    viewer.scene.requestRender();
+    return true;
+  }, [formatClockFields, droneTelemetry.longitude]);
+
+  const getCurrentViewerDate = useCallback(() => {
+    const viewer = viewerRef.current;
+    return viewer && !viewer.isDestroyed() ? JulianDate.toDate(viewer.clock.currentTime) : null;
+  }, []);
+
+  const getLocalSolarTime = useCallback(() => {
+    const h = Number(timeLocalHour), m = Number(timeLocalMinute), s = Number(timeLocalSecond);
+    if (![h, m, s].every(Number.isInteger) || h < 0 || h > 23 || m < 0 || m > 59 || s < 0 || s > 59) return null;
+    const current = getCurrentViewerDate();
+    if (!current) return null;
+    const longitude = droneStateRef.current?.longitude ?? droneTelemetry.longitude;
+    const offsetSeconds = Math.round(longitude * 240);
+    const solarSeconds = h * 3600 + m * 60 + s;
+    const utcSeconds = ((solarSeconds - offsetSeconds) % 86400 + 86400) % 86400;
+    const target = new Date(current);
+    target.setUTCHours(Math.floor(utcSeconds / 3600), Math.floor((utcSeconds % 3600) / 60), utcSeconds % 60, 0);
+    return target;
+  }, [timeLocalHour, timeLocalMinute, timeLocalSecond, droneTelemetry.longitude, getCurrentViewerDate]);
+
+  const getUtcTime = useCallback(() => {
+    const h = Number(timeUtcHour), m = Number(timeUtcMinute), s = Number(timeUtcSecond);
+    if (![h, m, s].every(Number.isInteger) || h < 0 || h > 23 || m < 0 || m > 59 || s < 0 || s > 59) return null;
+    const current = getCurrentViewerDate();
+    if (!current) return null;
+    current.setUTCHours(h, m, s, 0);
+    return current;
+  }, [timeUtcHour, timeUtcMinute, timeUtcSecond, getCurrentViewerDate]);
+
+  const applyDateTime = useCallback(() => {
+    const year = Number(yearInput), month = Number(monthInput), day = Number(dayInput);
+    const validYear = Number.isInteger(year) && year >= -13000 && year <= 17000;
+    const validMonth = Number.isInteger(month) && month >= 1 && month <= 12;
+    const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    const daysInMonth = validMonth ? [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1] : 0;
+    if (!validYear || !validMonth || !Number.isInteger(day) || day < 1 || day > daysInMonth) {
+      setTimeError('Enter a valid day, month and year.');
+      return;
+    }
+    const utcTime = getUtcTime();
+    if (!utcTime) {
+      setTimeError('Enter a valid UTC time (HH:MM:SS).');
+      return;
+    }
+    utcTime.setUTCFullYear(year, month - 1, day);
+    if (utcTime.getUTCMonth() !== month - 1 || utcTime.getUTCDate() !== day) {
+      setTimeError('The selected date is not valid.');
+      return;
+    }
+    setTimeError('');
+    setViewerInstant(utcTime, true);
+  }, [yearInput, monthInput, dayInput, getUtcTime, setViewerInstant]);
+
+  const changeTimeOfDay = useCallback((source: 'utc' | 'solar') => {
+    const target = source === 'utc' ? getUtcTime() : getLocalSolarTime();
+    if (!target) {
+      setTimeError(source === 'utc' ? 'Enter a valid UTC time (HH:MM:SS).' : 'Enter a valid solar time (HH:MM:SS).');
+      return;
+    }
+    setTimeError('');
+    setViewerInstant(target, true);
+  }, [getUtcTime, getLocalSolarTime, setViewerInstant]);
+
+  const setClockSpeed = useCallback((direction: 'forward' | 'reverse' | 'pause', magnitudeOverride?: number) => {
+    const viewer = viewerRef.current;
+    if (!viewer || viewer.isDestroyed()) return;
+    if (direction === 'pause') {
+      viewer.clock.multiplier = 0;
+      viewer.clock.shouldAnimate = false;
+      clockPlayingRef.current = false;
+      setPlaying(false);
+      setTimeDirection('pause');
+      return;
+    }
+    const raw = magnitudeOverride ?? Math.abs(Number(timeSpeedInput));
+    const magnitude = Number.isFinite(raw) && raw > 0 ? Math.min(1_000_000, Math.max(0.01, raw)) : 1;
+    const signed = direction === 'reverse' ? -magnitude : magnitude;
+    viewer.clock.multiplier = signed;
+    viewer.clock.shouldAnimate = true;
+    clockPlayingRef.current = true;
+    setPlaying(true);
+    setTimeDirection(direction);
+    setTimeSpeedInput(String(magnitude));
+  }, [timeSpeedInput]);
+
+  const changeSpeedFactor = useCallback((factor: 0.5 | 2) => {
+    const raw = Number(timeSpeedInput);
+    const current = Number.isFinite(raw) && raw > 0 ? raw : 1;
+    const next = current * factor;
+    setTimeSpeedInput(String(next));
+    if (timeDirection !== 'pause') setClockSpeed(timeDirection, next);
+  }, [timeSpeedInput, timeDirection, setClockSpeed]);
+
+  const openTimeControl = useCallback(() => {
+    const viewer = viewerRef.current;
+    if (!viewer || viewer.isDestroyed()) {
+      setTimeError('The astronomical clock is not ready yet.');
+      return;
+    }
+    const instant = JulianDate.toDate(viewer.clock.currentTime);
+    const longitude = droneStateRef.current?.longitude ?? droneTelemetry.longitude;
+    formatClockFields(instant, longitude);
+    setDayInput(String(instant.getUTCDate()).padStart(2, '0'));
+    setMonthInput(String(instant.getUTCMonth() + 1).padStart(2, '0'));
+    setYearInput(String(instant.getUTCFullYear()));
+    setCalendarMonth(instant.getUTCMonth());
+    setCalendarYear(instant.getUTCFullYear());
+    const speed = viewer.clock.shouldAnimate ? viewer.clock.multiplier : 0;
+    setTimeDirection(speed < 0 ? 'reverse' : speed > 0 ? 'forward' : 'pause');
+    setTimeSpeedInput(String(Math.abs(speed || 1)));
+    setActiveMainMenuEntry('time');
+    setTimeControlOpen(true);
+    setMainMenuOpen(false);
+    setTimeError('');
+  }, [formatClockFields, droneTelemetry.longitude]);
+
+  const moveCalendarMonth = useCallback((delta: -1 | 1) => {
+    const next = new Date(Date.UTC(calendarYear, calendarMonth + delta, 1));
+    setCalendarMonth(next.getUTCMonth());
+    setCalendarYear(next.getUTCFullYear());
+  }, [calendarYear, calendarMonth]);
+
+  const selectCalendarDay = useCallback((day: number) => {
+    setDayInput(String(day).padStart(2, '0'));
+    setMonthInput(String(calendarMonth + 1).padStart(2, '0'));
+    setYearInput(String(calendarYear));
+  }, [calendarMonth, calendarYear]);
+
   const selectMainMenuEntry = useCallback((entry: MainMenuEntry) => {
     setActiveMainMenuEntry(entry.id);
     setMainMenuOpen(false);
     if (entry.id === 'catalog') {
       setLocalCircumstancesOpen(false);
+      setTimeControlOpen(false);
       setEclipseCalculatorOpen(false);
       setEclipsePanelOpen(true);
       setMapNotice('');
+      return;
+    }
+    if (entry.id === 'time') {
+      openTimeControl();
       return;
     }
     if (entry.id === 'exit') {
@@ -505,7 +699,7 @@ export default function App() {
       return;
     }
     setMapNotice(`${entry.label} is listed in the original simulator menu. Its dedicated web controls have not been ported yet.`);
-  }, []);
+  }, [openTimeControl]);
 
   const refreshLocalCircumstances = useCallback(async () => {
     setLocalCircumstancesLoading(true);
@@ -625,12 +819,9 @@ export default function App() {
   const togglePlay = useCallback(() => {
     const viewer = viewerRef.current;
     if (!viewer || viewer.isDestroyed()) return;
-    const next = !viewer.clock.shouldAnimate;
-    viewer.clock.multiplier = SIMULATION_RATE;
-    viewer.clock.shouldAnimate = next;
-    clockPlayingRef.current = next;
-    setPlaying(next);
-  }, []);
+    if (viewer.clock.shouldAnimate) setClockSpeed('pause');
+    else setClockSpeed('forward');
+  }, [setClockSpeed]);
 
   useEffect(() => {
     const host = globeHost.current;
@@ -1820,6 +2011,92 @@ export default function App() {
     currentViewer.scene.requestRender();
   }, []);
 
+  const handleApplyLocationPlacement = useCallback((location: { latitude: number; longitude: number; elevation_m: number }) => {
+    const currentViewer = viewerRef.current;
+    const state = droneStateRef.current;
+    if (!currentViewer || currentViewer.isDestroyed() || !state) {
+      setMapNotice('The 3D simulator is not ready yet. Wait for the globe and drone to finish loading.');
+      return;
+    }
+
+    const lat = location.latitude;
+    const lon = wrapLongitude(location.longitude);
+    const elevationM = location.elevation_m;
+    const ticket = ++cityTeleportRequestIdRef.current;
+
+    // Applying a location is a deliberate observer teleport, not a flight input.
+    cameraAnchorTransformRef.current = null;
+    cameraAnchorInverseRef.current = null;
+    dronePointerRef.current.active = false;
+    dronePointerRef.current.dx = 0;
+    dronePointerRef.current.dy = 0;
+    state.latitude = lat;
+    state.longitude = lon;
+    state.velocityEast = 0;
+    state.velocityNorth = 0;
+    state.velocityUp = 0;
+    droneAltitudeOffsetRef.current = DRONE_START_REFERENCE_OFFSET_M;
+    droneReferenceElevationRef.current = elevationM;
+    state.altitude = elevationM + DRONE_START_REFERENCE_OFFSET_M;
+
+    cameraModeRef.current = 'ground';
+    setCameraMode('ground');
+    setLatitude(lat.toFixed(5));
+    setLongitude(lon.toFixed(5));
+    setElevation(elevationM.toFixed(1));
+    setResult(null);
+    setLocalCircumstancesResult(null);
+    setLocalCircumstancesOpen(false);
+    setEclipsePanelOpen(false);
+    setEclipseCalculatorOpen(false);
+    setLocationPlacementOpen(false);
+    setMainMenuOpen(false);
+    currentViewer.entities.removeById('eclipse-observer');
+    setDroneTelemetry((current) => ({
+      ...current,
+      altitude: DRONE_START_REFERENCE_OFFSET_M,
+      absoluteAltitude: elevationM + DRONE_START_REFERENCE_OFFSET_M,
+      speed: 0,
+      verticalSpeed: 0,
+      latitude: lat,
+      longitude: lon,
+    }));
+    setMapNotice(`Observer location applied · ${lat.toFixed(5)}°, ${lon.toFixed(5)}° · ${elevationM.toFixed(1)} m. Refining terrain height…`);
+
+    const provider = terrainProviderRef.current;
+    if (provider) {
+      void sampleGroundHeight(provider, lon, lat).then((groundHeight) => {
+        const liveState = droneStateRef.current;
+        if (
+          ticket !== cityTeleportRequestIdRef.current ||
+          viewerRef.current !== currentViewer ||
+          currentViewer.isDestroyed() ||
+          !liveState ||
+          groundHeight === null
+        ) return;
+        if (Math.abs(liveState.longitude - lon) > 1e-9 || Math.abs(liveState.latitude - lat) > 1e-9) return;
+        droneReferenceElevationRef.current = groundHeight;
+        liveState.altitude = groundHeight + droneAltitudeOffsetRef.current;
+        cameraAnchorTransformRef.current = null;
+        cameraAnchorInverseRef.current = null;
+        setDroneTelemetry((current) => ({
+          ...current,
+          absoluteAltitude: groundHeight + droneAltitudeOffsetRef.current,
+        }));
+        setMapNotice(`Observer location applied · ${lat.toFixed(5)}°, ${lon.toFixed(5)}° · terrain ${groundHeight.toFixed(1)} m WGS84.`);
+        currentViewer.scene.requestRender();
+      }).catch((terrainError) => {
+        console.warn('[Location Placement] Terrain refinement failed; using entered altitude.', terrainError);
+        if (ticket === cityTeleportRequestIdRef.current) {
+          setMapNotice('Observer location applied. Terrain refinement unavailable; using the entered altitude.');
+        }
+      });
+    } else {
+      setMapNotice('Observer location applied. Detailed terrain is not available; using the entered altitude.');
+    }
+    currentViewer.scene.requestRender();
+  }, []);
+
   const resultTitle = result?.eclipse_visible ? result.eclipse_type.toUpperCase() : 'NO LOCAL ECLIPSE';
   const headingCardinal = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(droneTelemetry.heading / 45) % 8];
 
@@ -1876,6 +2153,18 @@ export default function App() {
           </nav>
           <div className="main-menu-foot">ECLIPSE SIMULATOR · WEB EDITION</div>
         </aside>
+      )}
+
+      {locationPlacementOpen && (
+        <LocationPlacement
+          initialLocation={{
+            latitude: droneTelemetry.latitude,
+            longitude: droneTelemetry.longitude,
+            elevation_m: elevation.trim() !== '' && Number.isFinite(Number(elevation)) ? Number(elevation) : droneTelemetry.absoluteAltitude,
+          }}
+          onClose={() => setLocationPlacementOpen(false)}
+          onApply={handleApplyLocationPlacement}
+        />
       )}
 
       <div className="brand-lockup">
@@ -1937,6 +2226,88 @@ export default function App() {
       <div className="scene-status"><span>{imageryStatus}</span><i/> <span>{terrainStatus}</span>{cloudsVisible && <><i/><span>NASA VIIRS TRUE-COLOUR · DAILY</span></>}</div>
 
       {mapNotice && <div className="scene-notice" role="status">{mapNotice}</div>}
+
+      {timeControlOpen && (
+        <aside className="time-control-panel" role="dialog" aria-label="Time control">
+          <header className="time-control-header">
+            <div>
+              <span className="time-control-kicker">ASTRONOMICAL SIMULATION</span>
+              <h2>TIME CONTROL</h2>
+              <p>Calendar · UTC / Solar time · Playback speed</p>
+            </div>
+            <button type="button" className="time-control-close" onClick={() => setTimeControlOpen(false)} aria-label="Close time control">×</button>
+          </header>
+          <div className="time-control-content">
+            <section className="time-control-card">
+              <div className="time-control-section-title"><span>01</span> ASTRONOMICAL CALENDAR</div>
+              <div className="time-calendar-heading">
+                <button type="button" onClick={() => moveCalendarMonth(-1)} aria-label="Previous month">‹</button>
+                <strong>{new Intl.DateTimeFormat('en', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(Date.UTC(calendarYear, calendarMonth, 1)))}</strong>
+                <button type="button" onClick={() => moveCalendarMonth(1)} aria-label="Next month">›</button>
+              </div>
+              <div className="time-calendar-grid">
+                {['MO','TU','WE','TH','FR','SA','SU'].map((day) => <span className="time-calendar-weekday" key={day}>{day}</span>)}
+                {Array.from({length: new Date(Date.UTC(calendarYear, calendarMonth, 1)).getUTCDay() === 0 ? 6 : new Date(Date.UTC(calendarYear, calendarMonth, 1)).getUTCDay() - 1}, (_,i) => <span className="time-calendar-empty" key={`blank-${i}`}/>)}
+                {Array.from({length: new Date(Date.UTC(calendarYear, calendarMonth + 1, 0)).getUTCDate()}, (_,i) => {
+                  const day = i + 1;
+                  const selected = Number(dayInput) === day && Number(monthInput) === calendarMonth + 1 && Number(yearInput) === calendarYear;
+                  return <button type="button" key={day} className={selected ? 'selected' : ''} onClick={() => selectCalendarDay(day)}>{day}</button>;
+                })}
+              </div>
+              <div className="time-date-inputs">
+                <label>DAY<input value={dayInput} onChange={(e) => setDayInput(e.target.value)} inputMode="numeric"/></label>
+                <label>MONTH<input value={monthInput} onChange={(e) => setMonthInput(e.target.value)} inputMode="numeric"/></label>
+                <label>YEAR<input value={yearInput} onChange={(e) => setYearInput(e.target.value)} inputMode="numeric"/></label>
+              </div>
+            </section>
+            <section className="time-control-card">
+              <div className="time-control-section-title"><span>02</span> DUAL TIME · UTC & SOLAR</div>
+              <div className="time-control-time-grid">
+                <div className="time-control-time-column">
+                  <div className="time-control-field-title">TIME (UTC)</div>
+                  <div className="time-control-clock-inputs">
+                    <input aria-label="UTC hour" inputMode="numeric" value={timeUtcHour} onChange={(e) => setTimeUtcHour(e.target.value)}/>
+                    <b>:</b><input aria-label="UTC minute" inputMode="numeric" value={timeUtcMinute} onChange={(e) => setTimeUtcMinute(e.target.value)}/>
+                    <b>:</b><input aria-label="UTC second" inputMode="numeric" value={timeUtcSecond} onChange={(e) => setTimeUtcSecond(e.target.value)}/>
+                  </div>
+                  <button type="button" className="time-control-apply-utc" onClick={() => changeTimeOfDay('utc')}>APPLY UTC TIME</button>
+                </div>
+                <div className="time-control-time-column">
+                  <div className="time-control-field-title">TIME (SOLAR)</div>
+                  <div className="time-control-clock-inputs">
+                    <input aria-label="Solar hour" inputMode="numeric" value={timeLocalHour} onChange={(e) => setTimeLocalHour(e.target.value)}/>
+                    <b>:</b><input aria-label="Solar minute" inputMode="numeric" value={timeLocalMinute} onChange={(e) => setTimeLocalMinute(e.target.value)}/>
+                    <b>:</b><input aria-label="Solar second" inputMode="numeric" value={timeLocalSecond} onChange={(e) => setTimeLocalSecond(e.target.value)}/>
+                  </div>
+                  <button type="button" className="time-control-apply-local" onClick={() => changeTimeOfDay('solar')}>APPLY SOLAR TIME</button>
+                </div>
+              </div>
+              <div className="time-control-offset">{timeOffsetLabel} · LONGITUDE {droneTelemetry.longitude.toFixed(4)}°</div>
+              <p className="time-control-note">Solar time is mean solar time derived from observer longitude (15° = 1 hour); it is not civil time or daylight-saving time.</p>
+              <button type="button" className="time-control-apply-date" onClick={applyDateTime}>APPLY DATE AND TIME</button>
+            </section>
+            <section className="time-control-card">
+              <div className="time-control-section-title"><span>03</span> TIME SPEED & PLAYBACK</div>
+              <div className="time-speed-control-row">
+                <button type="button" onClick={() => changeSpeedFactor(0.5)}>÷ 2</button>
+                <label><span>TIME MULTIPLIER</span><input value={timeSpeedInput} inputMode="decimal" onChange={(e) => setTimeSpeedInput(e.target.value)} onBlur={() => {
+                  const v = Number(timeSpeedInput);
+                  if (!Number.isFinite(v) || v <= 0) setTimeSpeedInput('1');
+                }}/></label>
+                <button type="button" onClick={() => changeSpeedFactor(2)}>× 2</button>
+              </div>
+              <div className="time-control-playback">
+                <button type="button" className={timeDirection === 'reverse' ? 'active reverse' : ''} onClick={() => setClockSpeed('reverse')}>‹‹ REV</button>
+                <button type="button" className={timeDirection === 'pause' ? 'active pause' : ''} onClick={() => setClockSpeed('pause')}>Ⅱ PAUSE</button>
+                <button type="button" className={timeDirection === 'forward' ? 'active forward' : ''} onClick={() => setClockSpeed('forward')}>PLAY ››</button>
+              </div>
+              <div className="time-control-current"><span>CURRENT SIMULATION TIME</span><strong>{simulationTime}</strong></div>
+            </section>
+            {timeError && <div className="time-control-error" role="alert">{timeError}</div>}
+          </div>
+          <footer className="time-control-footer"><span>CESIUM CLOCK · UTC EPOCH · MEAN SOLAR OFFSET</span><button type="button" onClick={() => setTimeControlOpen(false)}>CLOSE</button></footer>
+        </aside>
+      )}
 
       {localCircumstancesOpen && (
         <section className="local-circumstances-panel" role="dialog" aria-label="Local solar eclipse circumstances">
