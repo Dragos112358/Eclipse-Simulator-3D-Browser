@@ -24,6 +24,7 @@ type Props = {
   onClose: () => void;
   onOpenCalculator: () => void;
   onView: (event: EclipseCatalogEvent) => void;
+  onTeleportToCity: (event: EclipseCatalogEvent, city: EclipseCityRow) => void;
 };
 
 function formatUtcHour(value: number): string {
@@ -51,7 +52,7 @@ function formatMagnitude(event: EclipseCatalogEvent): string {
   return `${((event.coverage ?? event.magnitude) * 100).toFixed(1)}%`;
 }
 
-export function EclipseCatalog({ open, observer, onClose, onOpenCalculator, onView }: Props) {
+export function EclipseCatalog({ open, observer, onClose, onOpenCalculator, onView, onTeleportToCity }: Props) {
   const [kind, setKind] = useState<EclipseCatalogKind>('solar');
   const [sort, setSort] = useState('date_asc');
   const [solarTypes, setSolarTypes] = useState<string[]>(SOLAR_FILTERS.map((filter) => filter.key));
@@ -547,7 +548,7 @@ export function EclipseCatalog({ open, observer, onClose, onOpenCalculator, onVi
                           <th>#</th><th>CITY</th><th>COUNTRY</th><th>LATITUDE</th><th>LONGITUDE</th><th>ALT (m)</th>
                           {kind === 'solar' && <th>LOCAL MAG.</th>}
                           {kind === 'solar' && <th>OFFSET (min)</th>}
-                          <th>MAX UTC</th><th>VISIBILITY</th>
+                          <th>MAX UTC</th><th>VISIBILITY</th><th>ACTION</th>
                         </tr></thead>
                         <tbody>{cityRows.map((row) => (
                           <tr key={`${row.rank}-${row.city}-${row.country}`}>
@@ -561,6 +562,17 @@ export function EclipseCatalog({ open, observer, onClose, onOpenCalculator, onVi
                             {kind === 'solar' && <td>{row.offset_minutes >= 0 ? '+' : ''}{row.offset_minutes.toFixed(1)}</td>}
                             <td className="city-time">{formatUtcHour(row.max_utc_hour)}</td>
                             <td><span className={`city-visibility-badge ${row.total ? 'total' : row.central ? 'central' : 'partial'}`}>{row.total ? 'TOTAL' : row.central ? (kind === 'solar' ? 'CENTRAL' : 'PARTIAL') : kind === 'solar' ? 'PARTIAL' : 'MOON UP'}</span></td>
+                            <td className="city-action-cell">
+                              <button
+                                type="button"
+                                className="city-teleport-button"
+                                onClick={() => onTeleportToCity(selectedEvent!, row)}
+                                title={`Teleport to ${row.city}, ${row.country} at its local eclipse maximum`}
+                                aria-label={`Go to ${row.city}, ${row.country} and view the eclipse at ${formatUtcHour(row.max_utc_hour)} UTC`}
+                              >
+                                GO TO <span aria-hidden="true">↗</span>
+                              </button>
+                            </td>
                           </tr>
                         ))}</tbody>
                       </table>

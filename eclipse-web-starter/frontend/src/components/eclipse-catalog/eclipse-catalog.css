@@ -357,3 +357,30 @@
   .catalog-city-pagination { align-items: stretch; flex-direction: column; }
   .catalog-city-pagination button { width: 100%; }
 }
+
+
+/* One-click city teleport from the eclipse visibility table. */
+.catalog-city-table .city-action-cell {
+  text-align: right;
+}
+.city-teleport-button {
+  min-height: 25px;
+  padding: 0 9px;
+  border: 1px solid #385b72;
+  border-radius: 3px;
+  background: #1b3344;
+  color: #d7ecf8;
+  cursor: pointer;
+  font: 800 8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  letter-spacing: .06em;
+  white-space: nowrap;
+}
+.city-teleport-button:hover {
+  border-color: #59a4cf;
+  background: #244b64;
+  color: #fff;
+}
+.city-teleport-button:focus-visible {
+  outline: 2px solid #62c6ed;
+  outline-offset: 2px;
+}
