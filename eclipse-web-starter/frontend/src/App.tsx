@@ -837,9 +837,10 @@ export default function App() {
   }, [setOpticsTargetState, setOpticsFovValue]);
 
   const closeOptics = useCallback(() => {
+    // The panel is only a control surface. Keep the selected DE440 target locked.
     setOpticsOpen(false);
-    if (opticsModeRef.current) restoreOpticsCamera();
-  }, [restoreOpticsCamera]);
+    setOpticsMessage('Tracking is still active; closing this panel does not release the target.');
+  }, []);
 
   const openOptics = useCallback(() => {
     const viewer = viewerRef.current;
@@ -864,10 +865,6 @@ export default function App() {
   const selectMainMenuEntry = useCallback((entry: MainMenuEntry) => {
     setActiveMainMenuEntry(entry.id);
     setMainMenuOpen(false);
-    if (entry.id !== 'optics' && opticsModeRef.current) {
-      setOpticsOpen(false);
-      restoreOpticsCamera();
-    }
     if (entry.id === 'catalog') {
       setLocalCircumstancesOpen(false);
       setTimeControlOpen(false);
@@ -890,7 +887,7 @@ export default function App() {
       return;
     }
     setMapNotice(`${entry.label} is listed in the original simulator menu. Its dedicated web controls have not been ported yet.`);
-  }, [openTimeControl, openOptics, restoreOpticsCamera]);
+  }, [openTimeControl, openOptics]);
 
   const refreshLocalCircumstances = useCallback(async () => {
     setLocalCircumstancesLoading(true);
@@ -971,6 +968,11 @@ export default function App() {
   }, [localCircumstancesResult, localObserverSnapshot]);
 
   const zoomBy = useCallback((direction: -1 | 1) => {
+    // Optical zoom changes only the frustum; it must not move the drone camera.
+    if (opticsModeRef.current && opticsTargetRef.current !== 'Free (None)') {
+      setOpticsFovValue(opticsFovRef.current * (direction > 0 ? 1.25 : 0.8));
+      return;
+    }
     if (cameraModeRef.current === 'ground') {
       groundCameraDistanceRef.current = clamp(groundCameraDistanceRef.current * (direction > 0 ? 1.2 : 1 / 1.2), 5, 120);
     } else {
@@ -980,7 +982,7 @@ export default function App() {
         OVERHEAD_CAMERA_MAX_HEIGHT_M,
       );
     }
-  }, []);
+  }, [setOpticsFovValue]);
 
   const toggleCameraMode = useCallback(() => {
     const next: CameraMode = cameraModeRef.current === 'ground' ? 'overhead' : 'ground';
@@ -1358,8 +1360,19 @@ export default function App() {
       document.addEventListener('visibilitychange', onVisibilityChange);
 
       onPointerDown = (event) => {
+        if (event.button !== 0) return;
+        if ((event.target as HTMLElement | null)?.closest(
+          '.top-controls-row, .toolbar, .main-menu-panel, .eclipse-panel, .zoom-controls, .optics-panel, .time-control-panel, .local-circumstances-panel, .location-placement-panel, .flight-hud, .compass-widget, .bottom-hints, .scene-status, .scene-notice, .brand-lockup'
+        )) return;
+
+        if (opticsModeRef.current && opticsTargetRef.current !== 'Free (None)') {
+          // A click on the 3D scene is the explicit "unlock" gesture.
+          setOpticsOpen(false);
+          restoreOpticsCamera();
+          setOpticsMessage('Tracking released. Free drone camera controls are active.');
+        }
+
         if (cameraModeRef.current === 'overhead') return;
-        if (event.button !== 0 || (event.target as HTMLElement | null)?.closest('.toolbar, .eclipse-panel, .zoom-controls')) return;
         dronePointerRef.current.active = true;
         dronePointerRef.current.dx = 0;
         dronePointerRef.current.dy = 0;
@@ -1378,6 +1391,11 @@ export default function App() {
       onWheel = (event) => {
         event.preventDefault();
         const multiplier = Math.exp(event.deltaY * 0.0012);
+        if (opticsModeRef.current && opticsTargetRef.current !== 'Free (None)') {
+          // Wheel zoom is optical while a celestial object is locked.
+          setOpticsFovValue(clamp(opticsFovRef.current * multiplier, 0.00001, 135));
+          return;
+        }
         if (cameraModeRef.current === 'ground') {
           groundCameraDistanceRef.current = clamp(groundCameraDistanceRef.current * multiplier, 5, 120);
         } else {
