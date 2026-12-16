@@ -18,6 +18,7 @@ import {
   IonImageryProvider,
   IonResource,
   JulianDate,
+  LabelGraphics,
   LabelStyle,
   Matrix4,
   Model,
@@ -461,6 +462,8 @@ export default function App() {
   const opticsSavedFovRef = useRef(90);
   const opticsSavedPoseRef = useRef<{ position: Cartesian3; direction: Cartesian3; up: Cartesian3 } | null>(null);
   const opticsTargetRef = useRef('Free (None)');
+  const opticsOpenRef = useRef(false);
+  const lastOpticsInfoUpdateRef = useRef(0);
   const opticsFovRef = useRef(90);
   const celestialPositionsRef = useRef<Record<string, CelestialBodyPosition>>({});
   const celestialSampleTimeRef = useRef<JulianDate | null>(null);
@@ -652,7 +655,13 @@ export default function App() {
       return;
     }
     const raw = magnitudeOverride ?? Math.abs(Number(timeSpeedInput));
-    const magnitude = Number.isFinite(raw) && raw > 0 ? Math.min(1_000_000, Math.max(0.01, raw)) : 1;
+    const requestedMagnitude = Number.isFinite(raw) && raw > 0 ? Math.max(0.01, raw) : 1;
+    const magnitude = Math.min(3_000, requestedMagnitude);
+    if (requestedMagnitude > 3_000) {
+      setTimeError('Maximum smooth astronomical playback is 3,000×. Higher speeds skip too much sky motion per rendered frame.');
+    } else {
+      setTimeError('');
+    }
     const signed = direction === 'reverse' ? -magnitude : magnitude;
     viewer.clock.multiplier = signed;
     viewer.clock.shouldAnimate = true;
@@ -835,6 +844,7 @@ export default function App() {
 
   const closeOptics = useCallback(() => {
     // The panel is only a control surface. Keep the selected DE440 target locked.
+    opticsOpenRef.current = false;
     setOpticsOpen(false);
     setOpticsMessage('Tracking is still active; closing this panel does not release the target.');
   }, []);
@@ -845,7 +855,10 @@ export default function App() {
       setOpticsError('The 3D camera is not ready yet.');
       return;
     }
+    opticsOpenRef.current = true;
     setOpticsOpen(true);
+    const currentTarget = opticsTargetRef.current;
+    setOpticsBodyInfo(currentTarget === 'Free (None)' ? null : celestialPositionsRef.current[currentTarget] ?? null);
     setOpticsError('');
     setOpticsMessage('Live topocentric tracking · DE440 ephemerides · true physical radii and distances.');
     setActiveMainMenuEntry('optics');
@@ -865,6 +878,7 @@ export default function App() {
     if (entry.id === 'catalog') {
       setLocalCircumstancesOpen(false);
       setTimeControlOpen(false);
+      opticsOpenRef.current = false;
       setOpticsOpen(false);
       setEclipseCalculatorOpen(false);
       setEclipsePanelOpen(true);
@@ -1710,7 +1724,7 @@ export default function App() {
             new Matrix4(),
           );
           const celestialDeltaSeconds = celestialSampleTimeRef.current
-            ? clamp(JulianDate.secondsDifference(current.clock.currentTime, celestialSampleTimeRef.current), -3600, 3600)
+              ? clamp(JulianDate.secondsDifference(current.clock.currentTime, celestialSampleTimeRef.current), -1800, 1800)
             : 0;
           if (celestialSampleTimeRef.current) {
             for (const [bodyName, body] of Object.entries(celestialPositionsRef.current)) {
@@ -2150,6 +2164,25 @@ export default function App() {
             }
             entity.show = body.above_horizon;
           }
+
+          // CELESTIAL LABEL RESTORE PATCH: keep names visible after entity reuse.
+          // Cesium LabelGraphics fields are Property objects, not raw strings/numbers.
+          if (entity) {
+            const restoredLabel = entity.label ?? new LabelGraphics();
+            restoredLabel.text = new ConstantProperty(name);
+            restoredLabel.show = new ConstantProperty(true);
+            restoredLabel.font = new ConstantProperty('bold 14px sans-serif');
+            restoredLabel.fillColor = new ConstantProperty(Color.WHITE);
+            restoredLabel.outlineColor = new ConstantProperty(Color.BLACK);
+            restoredLabel.outlineWidth = new ConstantProperty(4);
+            restoredLabel.style = new ConstantProperty(LabelStyle.FILL_AND_OUTLINE);
+            restoredLabel.pixelOffset = new ConstantProperty(new Cartesian2(0, -24));
+            restoredLabel.disableDepthTestDistance = new ConstantProperty(Number.POSITIVE_INFINITY);
+            restoredLabel.showBackground = new ConstantProperty(true);
+            restoredLabel.backgroundColor = new ConstantProperty(new Color(0.02, 0.04, 0.08, 0.82));
+            restoredLabel.backgroundPadding = new ConstantProperty(new Cartesian2(5, 3));
+            entity.label = restoredLabel;
+          }
         }
 
         // Saturn's ring billboard has real metre dimensions and the projected
@@ -2256,10 +2289,19 @@ export default function App() {
         }
 
         const selectedTarget = opticsTargetRef.current;
-        setOpticsBodyInfo(selectedTarget === 'Free (None)' ? null : sample.bodies[selectedTarget] ?? null);
+        if (opticsOpenRef.current && selectedTarget !== 'Free (None)') {
+          const uiNow = performance.now();
+          if (uiNow - lastOpticsInfoUpdateRef.current >= 750) {
+            setOpticsBodyInfo(sample.bodies[selectedTarget] ?? null);
+            lastOpticsInfoUpdateRef.current = uiNow;
+          }
+        }
         currentViewer.scene.requestRender();
         const clockRate = Math.abs(currentViewer.clock.multiplier);
-        scheduleNext(clockRate > 0 ? clamp(30_000 / clockRate, 50, 500) : 500);
+        // Target roughly 250 simulated seconds between DE440 samples.
+        // This caps the API load at 4 requests/s while the animation loop
+        // continuously evaluates the local quadratic ephemeris between samples.
+        scheduleNext(clockRate > 0 ? clamp(250_000 / clockRate, 250, 1500) : 1500);
       } catch (requestError) {
         if (active) {
           console.warn('[DE440] Celestial position update failed:', requestError);

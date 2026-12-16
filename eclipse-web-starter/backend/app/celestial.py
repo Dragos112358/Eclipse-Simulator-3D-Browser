@@ -8,7 +8,7 @@ from skyfield.api import Star, wgs84
 AU_KM = 149_597_870.7
 EARTH_EQUATORIAL_RADIUS_KM = 6_378.137
 SATURN_RING_OUTER_RADIUS_KM = 136_780.0
-RATE_INTERVAL_SECONDS = 1.0
+RATE_INTERVAL_SECONDS = 60.0
 
 # Physical mean radii in km. DE440 supplies the barycentres for the giant planets;
 # their offsets from the planet centres are negligible at observer-to-planet range.
@@ -64,7 +64,7 @@ def calculate_celestial_positions(
     """
     t = module.build_tt_time(year, month, day, hour, minute, second)
     t_next = module.ts.tt_jd(float(t.tt) + RATE_INTERVAL_SECONDS / 86400.0)
-    t_next2 = module.ts.tt_jd(float(t.tt) + 2.0 * RATE_INTERVAL_SECONDS / 86400.0)
+    t_next2 = module.ts.tt_jd(float(t.tt) - RATE_INTERVAL_SECONDS / 86400.0)
     observer = module.earth + wgs84.latlon(
         float(latitude),
         float(longitude),
@@ -91,11 +91,14 @@ def calculate_celestial_positions(
 
         # Local apparent rates per simulation second. Azimuth is unwrapped at 0/360.
         future_apparent = observer_at_next.observe(body).apparent()
-        future2_apparent = observer_at_next2.observe(body).apparent()
+        # The legacy future2 variable now carries the symmetric t-h sample.\n        future2_apparent = observer_at_next2.observe(body).apparent()
         future_altitude, future_azimuth, future_distance = future_apparent.altaz(pressure_mbar=0.0)
         future_distance_km = float(future_distance.km)
         future2_altitude, future2_azimuth, future2_distance = future2_apparent.altaz(pressure_mbar=0.0)
         future2_distance_km = float(future2_distance.km)
+        previous_angular_diameter_deg = math.degrees(
+            2.0 * math.asin(min(1.0, radius_km / future2_distance_km))
+        )
         future_angular_diameter_deg = math.degrees(
             2.0 * math.asin(min(1.0, radius_km / future_distance_km))
         )
@@ -126,19 +129,19 @@ def calculate_celestial_positions(
             "declination_deg": float(declination.degrees),
             "direction_enu": list(direction_enu),
             "direction_rate_enu_per_s": [
-                (future_direction_enu[index] - direction_enu[index]) / RATE_INTERVAL_SECONDS
+                (future_direction_enu[index] - future2_direction_enu[index]) / (2.0 * RATE_INTERVAL_SECONDS)
                 for index in range(3)
             ],
             "direction_acceleration_enu_per_s2": [
-                (future2_direction_enu[index] - 2.0 * future_direction_enu[index] + direction_enu[index]) / (RATE_INTERVAL_SECONDS ** 2)
+                (future_direction_enu[index] - 2.0 * direction_enu[index] + future2_direction_enu[index]) / (RATE_INTERVAL_SECONDS ** 2)
                 for index in range(3)
             ],
-            "altitude_rate_deg_per_s": (float(future_altitude.degrees) - altitude_deg) / RATE_INTERVAL_SECONDS,
-            "altitude_acceleration_deg_per_s2": (float(future2_altitude.degrees) - 2.0 * float(future_altitude.degrees) + altitude_deg) / (RATE_INTERVAL_SECONDS ** 2),
-            "azimuth_rate_deg_per_s": _wrap_degrees_delta(float(future_azimuth.degrees) - azimuth_deg) / RATE_INTERVAL_SECONDS,
-            "distance_rate_km_per_s": (future_distance_km - distance_km) / RATE_INTERVAL_SECONDS,
-            "distance_acceleration_km_per_s2": (future2_distance_km - 2.0 * future_distance_km + distance_km) / (RATE_INTERVAL_SECONDS ** 2),
-            "angular_diameter_rate_arcsec_per_s": (future_angular_diameter_deg - angular_diameter_deg) * 3600.0 / RATE_INTERVAL_SECONDS,
+            "altitude_rate_deg_per_s": (float(future_altitude.degrees) - float(future2_altitude.degrees)) / (2.0 * RATE_INTERVAL_SECONDS),
+            "altitude_acceleration_deg_per_s2": (float(future_altitude.degrees) - 2.0 * altitude_deg + float(future2_altitude.degrees)) / (RATE_INTERVAL_SECONDS ** 2),
+            "azimuth_rate_deg_per_s": _wrap_degrees_delta(float(future_azimuth.degrees) - float(future2_azimuth.degrees)) / (2.0 * RATE_INTERVAL_SECONDS),
+            "distance_rate_km_per_s": (future_distance_km - future2_distance_km) / (2.0 * RATE_INTERVAL_SECONDS),
+            "distance_acceleration_km_per_s2": (future_distance_km - 2.0 * distance_km + future2_distance_km) / (RATE_INTERVAL_SECONDS ** 2),
+            "angular_diameter_rate_arcsec_per_s": (future_angular_diameter_deg - previous_angular_diameter_deg) * 3600.0 / (2.0 * RATE_INTERVAL_SECONDS),
             # Include the partial disc if any part is above the geometric horizon.
             "above_horizon": bool(altitude_deg + angular_diameter_deg / 2.0 >= -horizon_dip_deg),
         }
@@ -147,6 +150,7 @@ def calculate_celestial_positions(
     # Position angle is derived in the observer's local ENU sky plane.
     centuries = (float(t.tt) - 2_451_545.0) / 36_525.0
     centuries_next = (float(t_next.tt) - 2_451_545.0) / 36_525.0
+    centuries_next2 = (float(t_next2.tt) - 2_451_545.0) / 36_525.0
 
     def observe_saturn_pole(century: float, observer_at: Any) -> tuple[float, float]:
         pole_ra_deg = 40.589 - 0.036 * century
@@ -158,6 +162,7 @@ def calculate_celestial_positions(
 
     pole_altitude_deg, pole_azimuth_deg = observe_saturn_pole(centuries, observer_at_t)
     pole_altitude_next_deg, pole_azimuth_next_deg = observe_saturn_pole(centuries_next, observer_at_next)
+    pole_altitude_next2_deg, pole_azimuth_next2_deg = observe_saturn_pole(centuries_next2, observer_at_next2)
 
     saturn = bodies["Saturn"]
     line_of_sight = _enu_direction(saturn["altitude_deg"], saturn["azimuth_deg"])
@@ -184,8 +189,8 @@ def calculate_celestial_positions(
         "ring_position_angle_deg": position_angle,
         "saturn_pole_altitude_deg": pole_altitude_deg,
         "saturn_pole_azimuth_deg": pole_azimuth_deg,
-        "saturn_pole_altitude_rate_deg_per_s": (pole_altitude_next_deg - pole_altitude_deg) / RATE_INTERVAL_SECONDS,
-        "saturn_pole_azimuth_rate_deg_per_s": _wrap_degrees_delta(pole_azimuth_next_deg - pole_azimuth_deg) / RATE_INTERVAL_SECONDS,
+        "saturn_pole_altitude_rate_deg_per_s": (pole_altitude_next_deg - pole_altitude_next2_deg) / (2.0 * RATE_INTERVAL_SECONDS),
+        "saturn_pole_azimuth_rate_deg_per_s": _wrap_degrees_delta(pole_azimuth_next_deg - pole_azimuth_next2_deg) / (2.0 * RATE_INTERVAL_SECONDS),
     })
 
     return {
