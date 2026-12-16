@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Cartesian2,
   Cartesian3,
+  CallbackPositionProperty,
+  CallbackProperty,
   Cartographic,
   CesiumTerrainProvider,
   Credit,
@@ -163,6 +165,27 @@ type DroneModelRig = {
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 const wrapLongitude = (value: number) => ((value + 180) % 360 + 360) % 360 - 180;
+
+// CELESTIAL_DYNAMIC_CALLBACK_RENDER_FIX
+function makeLiveCelestialPositionProperty(
+  positions: Record<string, Cartesian3>,
+  key: string,
+): CallbackPositionProperty {
+  return new CallbackPositionProperty((_time, result) => {
+    const value = positions[key];
+    return value ? Cartesian3.clone(value, result) : undefined;
+  }, false);
+}
+
+function makeLiveCelestialRadiiProperty(
+  radii: Record<string, Cartesian3>,
+  key: string,
+): CallbackProperty {
+  return new CallbackProperty((_time, result) => {
+    const value = radii[key];
+    return value ? Cartesian3.clone(value, result) : undefined;
+  }, false);
+}
 
 
 // Unreal-style celestial rendering: keep sky objects close to the camera,
@@ -502,6 +525,11 @@ export default function App() {
   const opticsFovRef = useRef(90);
   const celestialPositionsRef = useRef<Record<string, CelestialBodyPosition>>({});
   const celestialSampleTimeRef = useRef<JulianDate | null>(null);
+  // Stable mutable buffers read by Cesium's dynamic geometry updater.
+  // Never mutate a ConstantPositionProperty every frame: that makes Cesium
+  // invalidate static ellipsoid batches and can flash/re-upload textures.
+  const celestialRenderPositionsRef = useRef<Record<string, Cartesian3>>({});
+  const celestialRenderRadiiRef = useRef<Record<string, Cartesian3>>({});
   const celestialHorizonDipRef = useRef(0);
 
   const [date, setDate] = useState(INITIAL_DATE);
@@ -1933,19 +1961,33 @@ export default function App() {
               ),
               new Cartesian3(),
             );
-            const bodyEntity = current.entities.getById(`celestial-${bodyName.toLowerCase()}`);
-            if (bodyEntity) {
-              if (bodyEntity.position instanceof ConstantPositionProperty) bodyEntity.position.setValue(bodyPosition);
-              else bodyEntity.position = new ConstantPositionProperty(bodyPosition);
-              bodyEntity.show = true;
-            }
-            if (bodyName === 'Saturn') {
-              const rings = current.entities.getById('celestial-saturn-rings');
-              if (rings) {
-                if (rings.position instanceof ConstantPositionProperty) rings.position.setValue(bodyPosition);
-                else rings.position = new ConstantPositionProperty(bodyPosition);
-                rings.show = true;
+            const renderPosition = celestialRenderPositionsRef.current[bodyName];
+            if (renderPosition) Cartesian3.clone(bodyPosition, renderPosition);
+            else celestialRenderPositionsRef.current[bodyName] = Cartesian3.clone(bodyPosition);
+
+            // Update apparent angular size without rebuilding EllipsoidGeometry.
+            const bodyData = celestialPositionsRef.current[bodyName];
+            if (bodyData) {
+              const angularRadius = Math.asin(clamp(bodyData.physical_radius_km * 1000 / cameraDistance, 0, 1));
+              const visualRadiusM = Math.max(0.01, Math.tan(angularRadius) * CELESTIAL_VISUAL_DISTANCE_M);
+              const radiiBuffer = celestialRenderRadiiRef.current[bodyName];
+              if (radiiBuffer) {
+                radiiBuffer.x = visualRadiusM;
+                radiiBuffer.y = visualRadiusM;
+                radiiBuffer.z = visualRadiusM;
+              } else {
+                celestialRenderRadiiRef.current[bodyName] = new Cartesian3(visualRadiusM, visualRadiusM, visualRadiusM);
               }
+            }
+
+            const bodyEntity = current.entities.getById(`celestial-${bodyName.toLowerCase()}`);
+            if (bodyEntity) bodyEntity.show = true;
+            if (bodyName === 'Saturn') {
+              const ringPosition = celestialRenderPositionsRef.current.SaturnRings;
+              if (ringPosition) Cartesian3.clone(bodyPosition, ringPosition);
+              else celestialRenderPositionsRef.current.SaturnRings = Cartesian3.clone(bodyPosition);
+              const rings = current.entities.getById('celestial-saturn-rings');
+              if (rings) rings.show = true;
             }
           }
 
@@ -2089,6 +2131,8 @@ export default function App() {
       droneVisualPitchRef.current = 0;
       droneVisualRollRef.current = 0;
       droneStateRef.current = null;
+      celestialRenderPositionsRef.current = {};
+      celestialRenderRadiiRef.current = {};
       cameraAnchorTransformRef.current = null;
       cameraAnchorInverseRef.current = null;
       cloudSatelliteLayerRef.current = null;
@@ -2189,17 +2233,27 @@ export default function App() {
             0.01,
             Math.tan(CesiumMath.toRadians(body.angular_diameter_deg / 2)) * CELESTIAL_VISUAL_DISTANCE_M,
           );
-          const radii = new Cartesian3(visualRadiusM, visualRadiusM, visualRadiusM);
+          // Seed stable buffers. Cesium reads these through isConstant=false
+          // properties and updates the existing GPU primitive's model matrix.
+          const positionBuffer = celestialRenderPositionsRef.current[name] ??
+            (celestialRenderPositionsRef.current[name] = new Cartesian3());
+          Cartesian3.clone(position, positionBuffer);
+          const radiiBuffer = celestialRenderRadiiRef.current[name] ??
+            (celestialRenderRadiiRef.current[name] = new Cartesian3());
+          radiiBuffer.x = visualRadiusM;
+          radiiBuffer.y = visualRadiusM;
+          radiiBuffer.z = visualRadiusM;
+
           const entityId = `celestial-${name.toLowerCase()}`;
           let entity = currentViewer.entities.getById(entityId);
           if (!entity) {
             entity = currentViewer.entities.add({
               id: entityId,
               name: `DE440 ${name}`,
-              position,
+              position: makeLiveCelestialPositionProperty(celestialRenderPositionsRef.current, name),
               show: true,
               ellipsoid: {
-                radii,
+                radii: makeLiveCelestialRadiiProperty(celestialRenderRadiiRef.current, name),
                 material,
                 fill: true,
                 outline: false,
@@ -2219,11 +2273,12 @@ export default function App() {
               },
             });
           } else {
-            if (entity.position instanceof ConstantPositionProperty) entity.position.setValue(position);
-            else entity.position = new ConstantPositionProperty(position);
-            // Keep the existing ellipsoid geometry and material. Replacing radii
-            // with a new Property on every DE440 response forces Cesium to
-            // rebuild the mesh and causes the texture to disappear/reappear.
+            if (!(entity.position instanceof CallbackPositionProperty)) {
+              entity.position = makeLiveCelestialPositionProperty(celestialRenderPositionsRef.current, name);
+            }
+            if (entity.ellipsoid && !(entity.ellipsoid.radii instanceof CallbackProperty)) {
+              entity.ellipsoid.radii = makeLiveCelestialRadiiProperty(celestialRenderRadiiRef.current, name);
+            }
             entity.show = true;
           }
 
@@ -2315,12 +2370,15 @@ export default function App() {
           const projectedRatio = clamp(saturn.ring_projected_ratio ?? 0, 0.001, 1);
           const ringHeightM = ringWidthM * projectedRatio;
           const ringId = 'celestial-saturn-rings';
+          const ringPositionBuffer = celestialRenderPositionsRef.current.SaturnRings ??
+            (celestialRenderPositionsRef.current.SaturnRings = new Cartesian3());
+          Cartesian3.clone(saturnPosition, ringPositionBuffer);
           let ringEntity = currentViewer.entities.getById(ringId);
           if (!ringEntity) {
             ringEntity = currentViewer.entities.add({
               id: ringId,
               name: 'Saturn rings · DE440 orientation',
-              position: saturnPosition,
+              position: makeLiveCelestialPositionProperty(celestialRenderPositionsRef.current, 'SaturnRings'),
               show: true,
               billboard: {
                 image: SATURN_RINGS_TEXTURE,
@@ -2331,10 +2389,8 @@ export default function App() {
               },
             });
           } else {
-            if (ringEntity.position instanceof ConstantPositionProperty) {
-              ringEntity.position.setValue(saturnPosition);
-            } else {
-              ringEntity.position = new ConstantPositionProperty(saturnPosition);
+            if (!(ringEntity.position instanceof CallbackPositionProperty)) {
+              ringEntity.position = makeLiveCelestialPositionProperty(celestialRenderPositionsRef.current, 'SaturnRings');
             }
             ringEntity.show = true;
             if (ringEntity.billboard) {
