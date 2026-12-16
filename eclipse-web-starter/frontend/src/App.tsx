@@ -72,6 +72,14 @@ const DRONE_MAX_SPEED_MPS = 100;
 const GROUND_CAMERA_DISTANCE_M = 16;
 const GROUND_CAMERA_HEIGHT_M = 7;
 const GROUND_CAMERA_PITCH_DEG = -12;
+// Free-look elevation limits relative to the local horizon. Positive is skyward.
+const GROUND_CAMERA_MIN_PITCH_DEG = -85;
+const GROUND_CAMERA_MAX_PITCH_DEG = 89;
+// Mouse-look sensitivity in radians per pixel. A larger value makes vertical
+// inspection easier without translating the drone or changing optical FOV.
+const DRONE_LOOK_PITCH_SENSITIVITY = 0.0035;
+const DRONE_LOOK_PITCH_MIN_RAD = -1.35;
+const DRONE_LOOK_PITCH_MAX_RAD = 1.76;
 const OVERHEAD_CAMERA_HEIGHT_M = 850;
 // Top-view zoom: close inspection down to a few metres, out to a full-Earth view.
 const OVERHEAD_CAMERA_MIN_HEIGHT_M = 2;
@@ -1589,7 +1597,7 @@ export default function App() {
 
           if (dronePointerRef.current.active) {
             state.heading = (state.heading + dronePointerRef.current.dx * 0.0025) % (Math.PI * 2);
-            state.pitch = clamp(state.pitch - dronePointerRef.current.dy * 0.0018, -1.15, 1.15);
+            state.pitch = clamp(state.pitch - dronePointerRef.current.dy * DRONE_LOOK_PITCH_SENSITIVITY, DRONE_LOOK_PITCH_MIN_RAD, DRONE_LOOK_PITCH_MAX_RAD);
             dronePointerRef.current.dx = 0;
             dronePointerRef.current.dy = 0;
           }
@@ -1837,8 +1845,8 @@ export default function App() {
 
             const cameraPitch = clamp(
               CesiumMath.toRadians(GROUND_CAMERA_PITCH_DEG) + state.pitch,
-              CesiumMath.toRadians(-75),
-              CesiumMath.toRadians(35),
+              CesiumMath.toRadians(GROUND_CAMERA_MIN_PITCH_DEG),
+              CesiumMath.toRadians(GROUND_CAMERA_MAX_PITCH_DEG),
             );
             const cosPitch = Math.cos(cameraPitch);
             const sinPitch = Math.sin(cameraPitch);
@@ -2498,8 +2506,8 @@ export default function App() {
       state.heading = sun.azimuth;
       state.pitch = clamp(
         sun.elevation - CesiumMath.toRadians(GROUND_CAMERA_PITCH_DEG),
-        -1.15,
-        1.15,
+        DRONE_LOOK_PITCH_MIN_RAD,
+        DRONE_LOOK_PITCH_MAX_RAD,
       );
     }
 
