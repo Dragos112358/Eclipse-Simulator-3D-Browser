@@ -570,3 +570,47 @@
   .video-export-speed-row { grid-template-columns: 1fr; }
 }
 
+
+/* CAMERA_PERSPECTIVES_WSL_PATCH_V1 */
+.camera-perspectives-panel {
+  position: absolute; z-index: 31; top: 50%; left: 50%;
+  width: min(660px, calc(100vw - 28px)); max-height: calc(100dvh - 28px);
+  transform: translate(-50%, -50%); overflow: hidden;
+  border: 1px solid rgba(111, 190, 218, .62); border-radius: 6px;
+  background: linear-gradient(145deg, rgba(13, 24, 37, .985), rgba(22, 32, 46, .985));
+  color: #edf6fb; box-shadow: 0 24px 80px rgba(0,0,0,.68);
+  backdrop-filter: blur(16px); font-family: 'DM Sans', sans-serif;
+}
+.camera-perspectives-header {
+  display: flex; justify-content: space-between; align-items: flex-start; gap: 16px;
+  padding: 18px 20px 15px; border-bottom: 1px solid rgba(145, 190, 216, .2);
+  background: linear-gradient(110deg, rgba(32, 69, 94, .72), rgba(17, 29, 43, .45));
+}
+.camera-perspectives-kicker { color: #70d2e7; font: 800 8px ui-monospace, monospace; letter-spacing: .16em; }
+.camera-perspectives-header h2 { margin: 5px 0 3px; color: #f3f8fc; font-size: 19px; font-weight: 900; letter-spacing: .055em; }
+.camera-perspectives-header p { margin: 0; color: #91a8ba; font-size: 10px; }
+.camera-perspectives-close {
+  width: 31px; min-width: 31px; height: 31px; border: 1px solid #88464d; border-radius: 4px;
+  background: #732b35; color: #fff; font: 800 21px/1 Arial, sans-serif; cursor: pointer;
+}
+.camera-perspectives-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; padding: 15px; }
+.camera-perspective-option {
+  min-width: 0; min-height: 78px; display: flex; align-items: center; gap: 11px; padding: 11px 12px;
+  border: 1px solid rgba(116, 151, 178, .3); border-radius: 4px; background: rgba(31, 45, 60, .82);
+  color: #dce8f0; text-align: left; cursor: pointer; transition: border-color .15s, background .15s, transform .15s;
+}
+.camera-perspective-option:hover { transform: translateY(-1px); border-color: rgba(99, 202, 226, .78); background: rgba(39, 68, 87, .95); }
+.camera-perspective-option.active { border-color: #63cbe1; background: linear-gradient(115deg, rgba(34, 91, 112, .82), rgba(30, 55, 75, .9)); box-shadow: inset 0 0 0 1px rgba(99, 203, 225, .18); }
+.camera-perspective-symbol { width: 35px; min-width: 35px; height: 35px; display: grid; place-items: center; border: 1px solid rgba(113, 183, 210, .35); border-radius: 4px; background: rgba(13, 29, 42, .78); color: #73d5e8; font: 22px/1 Arial, sans-serif; }
+.camera-perspective-copy { min-width: 0; display: flex; flex: 1; flex-direction: column; gap: 5px; }
+.camera-perspective-copy strong { color: #eaf5fb; font: 850 9px ui-monospace, monospace; letter-spacing: .045em; }
+.camera-perspective-copy small { color: #8fa8b9; font-size: 9px; line-height: 1.35; }
+.camera-perspective-check { color: #72d6e8; font: 900 17px/1 Arial, sans-serif; }
+.camera-perspectives-footer { display: flex; justify-content: space-between; gap: 12px; padding: 10px 16px; border-top: 1px solid rgba(145, 190, 216, .16); background: rgba(6, 14, 23, .48); color: #6f8798; font: 700 7px ui-monospace, monospace; letter-spacing: .08em; }
+.camera-perspectives-launch .tool-icon { color: #76d6e8; }
+@media (max-width: 560px) {
+  .camera-perspectives-panel { width: calc(100vw - 14px); max-height: calc(100dvh - 14px); }
+  .camera-perspectives-grid { grid-template-columns: 1fr; gap: 7px; padding: 9px; }
+  .camera-perspective-option { min-height: 65px; padding: 8px 10px; }
+  .camera-perspectives-footer { font-size: 6px; }
+}

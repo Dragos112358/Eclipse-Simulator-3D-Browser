@@ -43,7 +43,8 @@ import type { EclipseCatalogEvent, EclipseCityRow } from './components/eclipse-c
 import './simulator-menus.css';
 import { PLANET_TEXTURES, SATURN_RINGS_TEXTURE } from './celestial-textures';
 
-type CameraMode = 'ground' | 'overhead';
+// CAMERA_PERSPECTIVES_WSL_PATCH_V1
+type CameraMode = 'ground' | 'overhead' | 'fpv' | 'orbit' | 'leo' | 'geo';
 type DroneState = {
   longitude: number;
   latitude: number;
@@ -672,6 +673,7 @@ export default function App() {
   const [language, setLanguage] = useState<'English' | 'Romana'>('English');
 
   const [cameraMode, setCameraMode] = useState<CameraMode>('ground');
+  const [cameraPerspectivesOpen, setCameraPerspectivesOpen] = useState(false);
   const [cloudsVisible, setCloudsVisible] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [eclipsePanelOpen, setEclipsePanelOpen] = useState(false);
@@ -1152,6 +1154,19 @@ export default function App() {
       openVideoExport();
       return;
     }
+    if (entry.id === 'camera') {
+      setCameraPerspectivesOpen(true);
+      setMainMenuOpen(false);
+      setEclipsePanelOpen(false);
+      setEclipseCalculatorOpen(false);
+      setLocationPlacementOpen(false);
+      setTimeControlOpen(false);
+      setOpticsOpen(false);
+      opticsOpenRef.current = false;
+      setLocalCircumstancesOpen(false);
+      return;
+    }
+
     if (entry.id === 'exit') {
       setMapNotice('Close this browser tab to exit the web application.');
       return;
@@ -2120,7 +2135,48 @@ export default function App() {
               -Math.cos(state.heading) * sinPitch,
               cosPitch,
             );
+          } else if (cameraModeRef.current === 'fpv') {
+            // FPV: put the camera just above the drone and use the pilot heading/pitch.
+            cameraOffsetEnu = new Cartesian3(0, 0, 1.6);
+            const fpvPitch = clamp(state.pitch, CesiumMath.toRadians(-80), CesiumMath.toRadians(80));
+            const fpvCosPitch = Math.cos(fpvPitch);
+            const fpvSinPitch = Math.sin(fpvPitch);
+            directionEnu = new Cartesian3(
+              Math.sin(state.heading) * fpvCosPitch,
+              Math.cos(state.heading) * fpvCosPitch,
+              fpvSinPitch,
+            );
+            upEnu = new Cartesian3(
+              -Math.sin(state.heading) * fpvSinPitch,
+              -Math.cos(state.heading) * fpvSinPitch,
+              fpvCosPitch,
+            );
+          } else if (cameraModeRef.current === 'orbit') {
+            // Cinematic orbit: continuously circle the drone while looking back at it.
+            const orbitAngle = performance.now() * 0.00012;
+            cameraOffsetEnu = new Cartesian3(
+              Math.sin(orbitAngle) * 1_600,
+              -Math.cos(orbitAngle) * 1_600,
+              700,
+            );
+            directionEnu = Cartesian3.negate(cameraOffsetEnu, new Cartesian3());
+            Cartesian3.normalize(directionEnu, directionEnu);
+            const orbitRight = Cartesian3.cross(directionEnu, Cartesian3.UNIT_Z, new Cartesian3());
+            if (Cartesian3.magnitudeSquared(orbitRight) < 1e-10) {
+              Cartesian3.clone(Cartesian3.UNIT_X, orbitRight);
+            } else {
+              Cartesian3.normalize(orbitRight, orbitRight);
+            }
+            upEnu = Cartesian3.cross(orbitRight, directionEnu, new Cartesian3());
+            Cartesian3.normalize(upEnu, upEnu);
+          } else if (cameraModeRef.current === 'leo' || cameraModeRef.current === 'geo') {
+            // Orbital observation positions are expressed in the drone's local ENU frame.
+            const orbitalHeight = cameraModeRef.current === 'leo' ? 550_000 : 35_786_000;
+            cameraOffsetEnu = new Cartesian3(0, 0, orbitalHeight);
+            directionEnu = new Cartesian3(0, 0, -1);
+            upEnu = new Cartesian3(0, 1, 0);
           } else {
+            // Satellite / nadir view (the original overhead camera).
             cameraOffsetEnu = new Cartesian3(0, 0, overheadCameraHeightRef.current);
             directionEnu = new Cartesian3(0, 0, -1);
             upEnu = new Cartesian3(0, 1, 0);
@@ -3547,7 +3603,7 @@ export default function App() {
         <nav className="toolbar" aria-label="Simulator controls">
           <button type="button" className={`tool-button ${cameraMode === 'ground' ? 'selected' : ''}`} onClick={toggleCameraMode} title={cameraMode === 'ground' ? 'Switch to 90° top-down view' : 'Switch to ground-level view'}>
             <span className="tool-icon"><Icon name="view"/></span>
-            <span className="tool-caption">{cameraMode === 'ground' ? 'GROUND VIEW' : 'TOP VIEW'}</span>
+            <span className="tool-caption">{cameraMode === 'ground' ? 'GROUND VIEW' : cameraMode === 'overhead' ? 'TOP VIEW' : cameraMode.toUpperCase()}</span>
           </button>
           <button type="button" className={`tool-button ${localCircumstancesOpen ? 'selected' : ''}`} onClick={toggleLocalCircumstances} title="Show local solar-eclipse circumstances for the drone position and current simulation time">
             <span className="tool-icon"><Icon name="eclipse"/></span>
@@ -3561,7 +3617,12 @@ export default function App() {
             <span className="tool-icon"><Icon name={playing ? 'pause' : 'play'}/></span>
             <span className="tool-caption">{playing ? 'PAUSE' : 'PLAY'}</span>
           </button>
-        </nav>
+        
+          <button type="button" className="tool-button camera-perspectives-launch" onClick={() => { setCameraPerspectivesOpen(true); setMainMenuOpen(false); }} title="Choose one of six camera perspectives">
+            <span className="tool-icon">◉</span>
+            <span className="tool-caption">CAMERAS</span>
+          </button>
+</nav>
       </div>
       {mainMenuOpen && (
         <aside className="main-menu-panel" id="simulator-main-menu" aria-label="Main simulator menu">
@@ -3584,7 +3645,48 @@ export default function App() {
         </aside>
       )}
 
-      {locationPlacementOpen && (
+      
+      {cameraPerspectivesOpen && (
+        <section className="camera-perspectives-panel" role="dialog" aria-modal="true" aria-label="Camera perspectives">
+          <header className="camera-perspectives-header">
+            <div>
+              <span className="camera-perspectives-kicker">FLIGHT VIEW SYSTEM · 06 MODES</span>
+              <h2>CAMERA PERSPECTIVES</h2>
+              <p>Choose how you observe the Eclipse Simulator.</p>
+            </div>
+            <button type="button" className="camera-perspectives-close" onClick={() => setCameraPerspectivesOpen(false)} aria-label="Close camera perspectives">×</button>
+          </header>
+          <div className="camera-perspectives-grid">
+            {([
+              { id: 'ground', title: 'FOLLOW', subtitle: 'Third-person chase camera', symbol: '↗' },
+              { id: 'fpv', title: 'FPV', subtitle: 'Drone cockpit / pilot view', symbol: '⊙' },
+              { id: 'orbit', title: 'CINEMATIC ORBIT', subtitle: 'Automatic orbit around the drone', symbol: '⟳' },
+              { id: 'overhead', title: 'SATELLITE', subtitle: 'Vertical top-down observation', symbol: '⌖' },
+              { id: 'leo', title: 'LEO · 550 KM', subtitle: 'Low Earth orbit overview', symbol: '◉' },
+              { id: 'geo', title: 'GEO · 35,786 KM', subtitle: 'Geostationary-distance overview', symbol: '◎' },
+            ] as const).map((perspective) => (
+              <button
+                key={perspective.id}
+                type="button"
+                className={`camera-perspective-option ${cameraMode === perspective.id ? 'active' : ''}`}
+                aria-pressed={cameraMode === perspective.id}
+                onClick={() => {
+                  const nextMode = perspective.id as CameraMode;
+                  cameraModeRef.current = nextMode;
+                  setCameraMode(nextMode);
+                  setCameraPerspectivesOpen(false);
+                }}
+              >
+                <span className="camera-perspective-symbol" aria-hidden="true">{perspective.symbol}</span>
+                <span className="camera-perspective-copy"><strong>{perspective.title}</strong><small>{perspective.subtitle}</small></span>
+                <span className="camera-perspective-check" aria-hidden="true">{cameraMode === perspective.id ? '✓' : '›'}</span>
+              </button>
+            ))}
+          </div>
+          <footer className="camera-perspectives-footer"><span>CESIUM CAMERA CONTROL</span><span>SELECT A VIEW TO ACTIVATE</span></footer>
+        </section>
+      )}
+{locationPlacementOpen && (
         <LocationPlacement
           initialLocation={{
             latitude: droneTelemetry.latitude,
@@ -3613,7 +3715,7 @@ export default function App() {
           <div><span>LONGITUDE</span><strong>{formatCoordinate(droneTelemetry.longitude)}</strong></div>
           <div><span>HEADING</span><strong>{String(droneTelemetry.heading).padStart(3, '0')}° {headingCardinal}</strong></div>
           <div><span>VERTICAL SPEED</span><strong>{droneTelemetry.verticalSpeed > 0.05 ? `+${droneTelemetry.verticalSpeed.toFixed(1)} m/s` : droneTelemetry.verticalSpeed < -0.05 ? `${droneTelemetry.verticalSpeed.toFixed(1)} m/s` : '0.0 m/s'}</strong></div>
-          <div><span>CAMERA</span><strong>{cameraMode === 'ground' ? 'SURFACE' : 'NADIR · 90°'}</strong></div>
+          <div><span>CAMERA</span><strong>{cameraMode === 'ground' ? 'FOLLOW' : cameraMode === 'overhead' ? 'SATELLITE' : cameraMode.toUpperCase()}</strong></div>
         </div>
         {result && (
           <div className="hud-eclipse-status">
