@@ -44,6 +44,7 @@ import './simulator-menus.css';
 import { PLANET_TEXTURES, SATURN_RINGS_TEXTURE } from './celestial-textures';
 
 // CAMERA_PERSPECTIVES_WSL_PATCH_V1
+// CAMERA_ORBIT_DYNAMICS_V2
 type CameraMode = 'ground' | 'overhead' | 'fpv' | 'orbit' | 'leo' | 'geo';
 type DroneState = {
   longitude: number;
@@ -55,6 +56,36 @@ type DroneState = {
   velocityNorth: number;
   velocityUp: number;
 };
+
+type OrbitalMode = 'leo' | 'geo';
+type OrbitalReturnPose = {
+  latitude: number;
+  longitude: number;
+  altitude: number;
+  referenceElevation: number;
+  altitudeOffset: number;
+};
+type OrbitalMotion = {
+  mode: OrbitalMode;
+  radialUnitEci: Cartesian3;
+  tangentUnitEci: Cartesian3;
+  radiusM: number;
+  angularRateRadS: number;
+  orbitalSpeedMps: number;
+  elapsedSeconds: number;
+  returnPose: OrbitalReturnPose;
+};
+
+// Two-body circular-orbit values. GEO radius is derived from Earth's rotation,
+// so the satellite remains above one longitude in the Earth-fixed Cesium scene.
+const EARTH_GRAVITATIONAL_PARAMETER_M3_S2 = 3.986004418e14;
+const EARTH_ROTATION_RATE_RAD_S = 7.2921150e-5;
+const GEO_ORBIT_RADIUS_M = Math.cbrt(
+  EARTH_GRAVITATIONAL_PARAMETER_M3_S2 / (EARTH_ROTATION_RATE_RAD_S ** 2),
+);
+const GEO_ORBIT_ALTITUDE_M = GEO_ORBIT_RADIUS_M - Ellipsoid.WGS84.maximumRadius;
+const LEO_ORBIT_ALTITUDE_M = 550_000;
+
 
 const CESIUM_ION_TOKEN = (import.meta.env.VITE_CESIUM_ION_TOKEN ?? '').trim();
 const WORLD_IMAGERY_ASSET_ID = 2;
@@ -627,6 +658,7 @@ export default function App() {
   const setCloudImageryDateRef = useRef<((dateValue: string) => void) | null>(null);
   const cloudsVisibleRef = useRef(false);
   const cameraModeRef = useRef<CameraMode>('ground');
+  const orbitalMotionRef = useRef<OrbitalMotion | null>(null);
   const groundCameraDistanceRef = useRef(GROUND_CAMERA_DISTANCE_M);
   const overheadCameraHeightRef = useRef(OVERHEAD_CAMERA_HEIGHT_M);
   // Keep the Cesium camera in one stable launch/teleport ENU frame. Replacing
@@ -1260,11 +1292,101 @@ export default function App() {
     );
   }, [setOpticsFovValue]);
 
+  const selectCameraPerspective = useCallback((nextMode: CameraMode) => {
+    const state = droneStateRef.current;
+    if (!state) return;
+
+    const previousOrbit = orbitalMotionRef.current;
+    if (nextMode === 'leo' || nextMode === 'geo') {
+      const returnPose: OrbitalReturnPose = previousOrbit?.returnPose ?? {
+        latitude: state.latitude,
+        longitude: state.longitude,
+        altitude: state.altitude,
+        referenceElevation: droneReferenceElevationRef.current,
+        altitudeOffset: droneAltitudeOffsetRef.current,
+      };
+      const altitudeM = nextMode === 'leo' ? LEO_ORBIT_ALTITUDE_M : GEO_ORBIT_ALTITUDE_M;
+      const latitude = nextMode === 'geo' ? 0 : state.latitude;
+      const longitude = state.longitude;
+      const startPosition = Cartesian3.fromDegrees(longitude, latitude, altitudeM, Ellipsoid.WGS84);
+      const radiusM = nextMode === 'geo' ? GEO_ORBIT_RADIUS_M : Cartesian3.magnitude(startPosition);
+      const radialUnitEci = Cartesian3.normalize(startPosition, new Cartesian3());
+      const longitudeRad = CesiumMath.toRadians(longitude);
+      const east = new Cartesian3(-Math.sin(longitudeRad), Math.cos(longitudeRad), 0);
+      const north = Cartesian3.cross(radialUnitEci, east, new Cartesian3());
+      Cartesian3.normalize(north, north);
+      const heading = nextMode === 'geo' ? Math.PI / 2 : state.heading;
+      const tangentUnitEci = Cartesian3.add(
+        Cartesian3.multiplyByScalar(east, Math.sin(heading), new Cartesian3()),
+        Cartesian3.multiplyByScalar(north, Math.cos(heading), new Cartesian3()),
+        new Cartesian3(),
+      );
+      Cartesian3.normalize(tangentUnitEci, tangentUnitEci);
+      const speedMps = Math.sqrt(EARTH_GRAVITATIONAL_PARAMETER_M3_S2 / radiusM);
+
+      orbitalMotionRef.current = {
+        mode: nextMode,
+        radialUnitEci,
+        tangentUnitEci,
+        radiusM,
+        angularRateRadS: speedMps / radiusM,
+        orbitalSpeedMps: speedMps,
+        elapsedSeconds: 0,
+        returnPose,
+      };
+      state.latitude = latitude;
+      state.longitude = longitude;
+      state.altitude = altitudeM;
+      state.heading = heading;
+      state.pitch = 0;
+      state.velocityEast = speedMps * Math.sin(heading);
+      state.velocityNorth = speedMps * Math.cos(heading);
+      state.velocityUp = 0;
+      droneReferenceElevationRef.current = 0;
+      droneAltitudeOffsetRef.current = altitudeM;
+      setLatitude(latitude.toFixed(5));
+      setLongitude(longitude.toFixed(5));
+      setElevation(altitudeM.toFixed(1));
+      setMapNotice(nextMode === 'leo'
+        ? `LEO circular orbit activated · 550 km altitude · ${(speedMps / 1000).toFixed(2)} km/s · ${(2 * Math.PI / (speedMps / radiusM) / 60).toFixed(1)} min period.`
+        : `GEO activated · 35,786 km altitude · ${(speedMps / 1000).toFixed(2)} km/s · 23 h 56 min period. It remains above the same longitude as Earth rotates.`);
+    } else {
+      if (previousOrbit) {
+        const home = previousOrbit.returnPose;
+        state.latitude = home.latitude;
+        state.longitude = home.longitude;
+        state.altitude = home.altitude;
+        state.velocityEast = 0;
+        state.velocityNorth = 0;
+        state.velocityUp = 0;
+        droneReferenceElevationRef.current = home.referenceElevation;
+        droneAltitudeOffsetRef.current = home.altitudeOffset;
+        state.pitch = 0;
+        setLatitude(home.latitude.toFixed(5));
+        setLongitude(home.longitude.toFixed(5));
+        setElevation(home.referenceElevation.toFixed(1));
+        setMapNotice('Orbital mode ended · drone returned to its saved surface position.');
+      }
+      orbitalMotionRef.current = null;
+    }
+
+    // Re-anchor Cesium's stable camera frame at the drone's new position.
+    cameraAnchorTransformRef.current = null;
+    cameraAnchorInverseRef.current = null;
+    dronePointerRef.current.active = false;
+    dronePointerRef.current.dx = 0;
+    dronePointerRef.current.dy = 0;
+    cameraModeRef.current = nextMode;
+    setCameraMode(nextMode);
+    setCameraPerspectivesOpen(false);
+    const activeViewer = viewerRef.current;
+    if (activeViewer && !activeViewer.isDestroyed()) activeViewer.scene.requestRender();
+  }, []);
+
   const toggleCameraMode = useCallback(() => {
     const next: CameraMode = cameraModeRef.current === 'ground' ? 'overhead' : 'ground';
-    cameraModeRef.current = next;
-    setCameraMode(next);
-  }, []);
+    selectCameraPerspective(next);
+  }, [selectCameraPerspective]);
 
   const toggleClouds = useCallback(() => {
     const layer = cloudSatelliteLayerRef.current;
@@ -1776,10 +1898,77 @@ export default function App() {
         const state = droneStateRef.current;
         if (!current || !state) return;
         const previous = lastDroneFrameTimestamp ?? timestamp;
-        const dt = clamp((timestamp - previous) / 1000, 0, 0.05);
+        const elapsedSeconds = Math.max(0, (timestamp - previous) / 1000);
+        const dt = clamp(elapsedSeconds, 0, 0.05);
         lastDroneFrameTimestamp = timestamp;
 
         if (dt > 0) {
+          let forward = 0;
+          let right = 0;
+          let accelerationEast = 0;
+          let accelerationNorth = 0;
+          let accelerationUp = 0;
+          let speedNow = 0;
+          const orbitalMotion = orbitalMotionRef.current;
+          if (orbitalMotion) {
+            // Exact circular two-body propagation in an inertial frame. The
+            // ECEF conversion below lets Cesium render Earth rotating beneath LEO;
+            // the GEO angular rate matches Earth rotation by construction.
+            orbitalMotion.elapsedSeconds += elapsedSeconds;
+            const phase = orbitalMotion.angularRateRadS * orbitalMotion.elapsedSeconds;
+            const cosPhase = Math.cos(phase);
+            const sinPhase = Math.sin(phase);
+            const radius = orbitalMotion.radiusM;
+            const inertialPosition = new Cartesian3(
+              radius * (orbitalMotion.radialUnitEci.x * cosPhase + orbitalMotion.tangentUnitEci.x * sinPhase),
+              radius * (orbitalMotion.radialUnitEci.y * cosPhase + orbitalMotion.tangentUnitEci.y * sinPhase),
+              radius * (orbitalMotion.radialUnitEci.z * cosPhase + orbitalMotion.tangentUnitEci.z * sinPhase),
+            );
+            const orbitalSpeed = orbitalMotion.angularRateRadS * radius;
+            const inertialVelocity = new Cartesian3(
+              orbitalSpeed * (-orbitalMotion.radialUnitEci.x * sinPhase + orbitalMotion.tangentUnitEci.x * cosPhase),
+              orbitalSpeed * (-orbitalMotion.radialUnitEci.y * sinPhase + orbitalMotion.tangentUnitEci.y * cosPhase),
+              orbitalSpeed * (-orbitalMotion.radialUnitEci.z * sinPhase + orbitalMotion.tangentUnitEci.z * cosPhase),
+            );
+
+            const earthAngle = EARTH_ROTATION_RATE_RAD_S * orbitalMotion.elapsedSeconds;
+            const cosEarth = Math.cos(earthAngle);
+            const sinEarth = Math.sin(earthAngle);
+            const earthFixedPosition = new Cartesian3(
+              cosEarth * inertialPosition.x + sinEarth * inertialPosition.y,
+              -sinEarth * inertialPosition.x + cosEarth * inertialPosition.y,
+              inertialPosition.z,
+            );
+            // Keep the inertial orbital velocity for speed/heading telemetry;
+            // GEO has zero ground-relative speed but still travels at ~3.07 km/s.
+            const earthFixedInertialVelocity = new Cartesian3(
+              cosEarth * inertialVelocity.x + sinEarth * inertialVelocity.y,
+              -sinEarth * inertialVelocity.x + cosEarth * inertialVelocity.y,
+              inertialVelocity.z,
+            );
+            const cartographic = Cartographic.fromCartesian(earthFixedPosition, Ellipsoid.WGS84);
+            if (cartographic) {
+              state.latitude = CesiumMath.toDegrees(cartographic.latitude);
+              state.longitude = wrapLongitude(CesiumMath.toDegrees(cartographic.longitude));
+              state.altitude = cartographic.height;
+            }
+            const latRad = CesiumMath.toRadians(state.latitude);
+            const lonRad = CesiumMath.toRadians(state.longitude);
+            const sinLat = Math.sin(latRad);
+            const cosLat = Math.cos(latRad);
+            const sinLon = Math.sin(lonRad);
+            const cosLon = Math.cos(lonRad);
+            const east = new Cartesian3(-sinLon, cosLon, 0);
+            const north = new Cartesian3(-sinLat * cosLon, -sinLat * sinLon, cosLat);
+            const up = new Cartesian3(cosLat * cosLon, cosLat * sinLon, sinLat);
+            state.velocityEast = Cartesian3.dot(earthFixedInertialVelocity, east);
+            state.velocityNorth = Cartesian3.dot(earthFixedInertialVelocity, north);
+            state.velocityUp = Cartesian3.dot(earthFixedInertialVelocity, up);
+            state.heading = (Math.atan2(state.velocityEast, state.velocityNorth) + Math.PI * 2) % (Math.PI * 2);
+            state.pitch = Math.atan2(state.velocityUp, Math.hypot(state.velocityEast, state.velocityNorth));
+            droneAltitudeOffsetRef.current = state.altitude - droneReferenceElevationRef.current;
+            speedNow = orbitalMotion.orbitalSpeedMps;
+          } else {
           // Read each physical key independently. No watchdog timeout is used:
           // keyup, window blur and page visibility changes release the controls.
           const timelapseCaptureActive = videoExportTimelapseLockRef.current || videoExportSessionRef.current?.mode === 'timelapse';
@@ -1792,8 +1981,8 @@ export default function App() {
             dronePointerRef.current.dy = 0;
           }
           const isDown = (code: string, fallback: string) => !timelapseCaptureActive && (keys.has(code) || keys.has(fallback));
-          let forward = Number(isDown('KeyW', 'w')) - Number(isDown('KeyS', 's'));
-          let right = Number(isDown('KeyD', 'd')) - Number(isDown('KeyA', 'a'));
+          forward = Number(isDown('KeyW', 'w')) - Number(isDown('KeyS', 's'));
+          right = Number(isDown('KeyD', 'd')) - Number(isDown('KeyA', 'a'));
           const vertical = Number(isDown('KeyE', 'e')) - Number(isDown('KeyQ', 'q'));
           const boost = isDown('ShiftLeft', 'shift') || isDown('ShiftRight', 'shift') ? 2 : 1;
 
@@ -1814,9 +2003,9 @@ export default function App() {
           // Unreal-equivalent free-flight physics in the local tangent frame.
           // Positive vertical input is E (climb); negative is Q (descend).
           // All three axes receive the same thrust, quadratic drag and braking.
-          const accelerationEast = (forward * sinH + right * cosH) * DRONE_ACCELERATION_MPS2 * boost;
-          const accelerationNorth = (forward * cosH - right * sinH) * DRONE_ACCELERATION_MPS2 * boost;
-          const accelerationUp = vertical * DRONE_ACCELERATION_MPS2 * boost;
+          accelerationEast = (forward * sinH + right * cosH) * DRONE_ACCELERATION_MPS2 * boost;
+          accelerationNorth = (forward * cosH - right * sinH) * DRONE_ACCELERATION_MPS2 * boost;
+          accelerationUp = vertical * DRONE_ACCELERATION_MPS2 * boost;
 
           const speedBefore = Math.hypot(
             state.velocityEast,
@@ -1850,7 +2039,7 @@ export default function App() {
           }
 
           const maxSpeed = DRONE_MAX_SPEED_MPS * boost;
-          const speedNow = Math.hypot(
+          speedNow = Math.hypot(
             state.velocityEast,
             state.velocityNorth,
             state.velocityUp,
@@ -1905,6 +2094,8 @@ export default function App() {
           // Do not query terrain here. The vertical reference is frozen until the
           // next explicit spawn/teleport, so terrain LOD refinement cannot move the
           // aircraft up/down as the globe streams in detail.
+
+          }
 
           const dronePosition = Cartesian3.fromDegrees(state.longitude, state.latitude, state.altitude);
           const orientation = Transforms.headingPitchRollQuaternion(
@@ -2152,29 +2343,63 @@ export default function App() {
               fpvCosPitch,
             );
           } else if (cameraModeRef.current === 'orbit') {
-            // Cinematic orbit: continuously circle the drone while looking back at it.
-            const orbitAngle = performance.now() * 0.00012;
+            // CINEMATIC: a stable, extended chase camera. It does not orbit the drone.
+            const cinematicDistance = 22;
             cameraOffsetEnu = new Cartesian3(
-              Math.sin(orbitAngle) * 1_600,
-              -Math.cos(orbitAngle) * 1_600,
-              700,
+              -Math.sin(state.heading) * cinematicDistance,
+              -Math.cos(state.heading) * cinematicDistance,
+              8,
             );
-            directionEnu = Cartesian3.negate(cameraOffsetEnu, new Cartesian3());
-            Cartesian3.normalize(directionEnu, directionEnu);
-            const orbitRight = Cartesian3.cross(directionEnu, Cartesian3.UNIT_Z, new Cartesian3());
-            if (Cartesian3.magnitudeSquared(orbitRight) < 1e-10) {
-              Cartesian3.clone(Cartesian3.UNIT_X, orbitRight);
-            } else {
-              Cartesian3.normalize(orbitRight, orbitRight);
-            }
-            upEnu = Cartesian3.cross(orbitRight, directionEnu, new Cartesian3());
-            Cartesian3.normalize(upEnu, upEnu);
+            const cinematicPitch = clamp(
+              -Math.atan2(8, 22) + state.pitch,
+              CesiumMath.toRadians(GROUND_CAMERA_MIN_PITCH_DEG),
+              CesiumMath.toRadians(GROUND_CAMERA_MAX_PITCH_DEG),
+            );
+            const cinematicCosPitch = Math.cos(cinematicPitch);
+            const cinematicSinPitch = Math.sin(cinematicPitch);
+            directionEnu = new Cartesian3(
+              Math.sin(state.heading) * cinematicCosPitch,
+              Math.cos(state.heading) * cinematicCosPitch,
+              cinematicSinPitch,
+            );
+            upEnu = new Cartesian3(
+              -Math.sin(state.heading) * cinematicSinPitch,
+              -Math.cos(state.heading) * cinematicSinPitch,
+              cinematicCosPitch,
+            );
           } else if (cameraModeRef.current === 'leo' || cameraModeRef.current === 'geo') {
-            // Orbital observation positions are expressed in the drone's local ENU frame.
-            const orbitalHeight = cameraModeRef.current === 'leo' ? 550_000 : 35_786_000;
-            cameraOffsetEnu = new Cartesian3(0, 0, orbitalHeight);
-            directionEnu = new Cartesian3(0, 0, -1);
-            upEnu = new Cartesian3(0, 1, 0);
+            // The drone itself is physically on orbit. Follow it from behind so
+            // the vehicle remains visible with Earth in the background.
+            const orbitalTrailDistance = cameraModeRef.current === 'leo' ? 42 : 58;
+            const orbitalCameraHeight = cameraModeRef.current === 'leo' ? 15 : 18;
+            const orbitalForwardEast = Math.sin(state.heading);
+            const orbitalForwardNorth = Math.cos(state.heading);
+            cameraOffsetEnu = new Cartesian3(
+              -orbitalForwardEast * orbitalTrailDistance,
+              -orbitalForwardNorth * orbitalTrailDistance,
+              orbitalCameraHeight,
+            );
+            directionEnu = new Cartesian3(
+              orbitalForwardEast * orbitalTrailDistance,
+              orbitalForwardNorth * orbitalTrailDistance,
+              -orbitalCameraHeight,
+            );
+            Cartesian3.normalize(directionEnu, directionEnu);
+            const radialUp = new Cartesian3(0, 0, 1);
+            upEnu = Cartesian3.subtract(
+              radialUp,
+              Cartesian3.multiplyByScalar(
+                directionEnu,
+                Cartesian3.dot(radialUp, directionEnu),
+                new Cartesian3(),
+              ),
+              new Cartesian3(),
+            );
+            if (Cartesian3.magnitudeSquared(upEnu) < 1e-10) {
+              upEnu = new Cartesian3(0, 1, 0);
+            } else {
+              Cartesian3.normalize(upEnu, upEnu);
+            }
           } else {
             // Satellite / nadir view (the original overhead camera).
             cameraOffsetEnu = new Cartesian3(0, 0, overheadCameraHeightRef.current);
@@ -2923,6 +3148,7 @@ export default function App() {
     state.altitude = groundFallback + retainedReferenceOffset;
 
     // Switch to the chase camera and aim it at the Sun at this city's local maximum.
+    orbitalMotionRef.current = null;
     cameraModeRef.current = 'ground';
     setCameraMode('ground');
     if (event.kind === 'solar') {
@@ -3024,6 +3250,8 @@ export default function App() {
     droneReferenceElevationRef.current = elevationM;
     state.altitude = elevationM + DRONE_START_REFERENCE_OFFSET_M;
 
+    orbitalMotionRef.current = null;
+
     cameraModeRef.current = 'ground';
     setCameraMode('ground');
     setLatitude(lat.toFixed(5));
@@ -3121,6 +3349,7 @@ export default function App() {
       dronePointerRef.current.active = false;
       dronePointerRef.current.dx = 0;
       dronePointerRef.current.dy = 0;
+      orbitalMotionRef.current = null;
       cameraModeRef.current = 'ground';
       setCameraMode('ground');
       viewer.entities.removeById('eclipse-observer');
@@ -3660,22 +3889,17 @@ export default function App() {
             {([
               { id: 'ground', title: 'FOLLOW', subtitle: 'Third-person chase camera', symbol: '↗' },
               { id: 'fpv', title: 'FPV', subtitle: 'Drone cockpit / pilot view', symbol: '⊙' },
-              { id: 'orbit', title: 'CINEMATIC ORBIT', subtitle: 'Automatic orbit around the drone', symbol: '⟳' },
+              { id: 'orbit', title: 'CINEMATIC', subtitle: 'Extended 22 m chase camera · no camera orbit', symbol: '◉' },
               { id: 'overhead', title: 'SATELLITE', subtitle: 'Vertical top-down observation', symbol: '⌖' },
-              { id: 'leo', title: 'LEO · 550 KM', subtitle: 'Low Earth orbit overview', symbol: '◉' },
-              { id: 'geo', title: 'GEO · 35,786 KM', subtitle: 'Geostationary-distance overview', symbol: '◎' },
+              { id: 'leo', title: 'LEO · 550 KM', subtitle: 'Circular orbit · 7.59 km/s · 95.6 min', symbol: '◉' },
+              { id: 'geo', title: 'GEO · 35,786 KM', subtitle: 'Geostationary · 3.07 km/s · 23 h 56 min', symbol: '◎' },
             ] as const).map((perspective) => (
               <button
                 key={perspective.id}
                 type="button"
                 className={`camera-perspective-option ${cameraMode === perspective.id ? 'active' : ''}`}
                 aria-pressed={cameraMode === perspective.id}
-                onClick={() => {
-                  const nextMode = perspective.id as CameraMode;
-                  cameraModeRef.current = nextMode;
-                  setCameraMode(nextMode);
-                  setCameraPerspectivesOpen(false);
-                }}
+                onClick={() => selectCameraPerspective(perspective.id as CameraMode)}
               >
                 <span className="camera-perspective-symbol" aria-hidden="true">{perspective.symbol}</span>
                 <span className="camera-perspective-copy"><strong>{perspective.title}</strong><small>{perspective.subtitle}</small></span>
@@ -3706,7 +3930,7 @@ export default function App() {
       {!eclipsePanelOpen && <aside className="flight-hud">
         <div className="hud-head"><span className="status-dot"/> DRONE LINK <strong>{globeReady ? 'ONLINE' : 'STARTING'}</strong></div>
         <div className="hud-clock"><span>UTC SIMULATION</span><strong>{simulationTime}</strong></div>
-        <div className="hud-speed"><strong>{droneTelemetry.speed}</strong><span>KM/H</span></div>
+        <div className="hud-speed"><strong>{orbitalMotionRef.current ? (orbitalMotionRef.current.orbitalSpeedMps / 1000).toFixed(2) : droneTelemetry.speed}</strong><span>{orbitalMotionRef.current ? 'KM/S' : 'KM/H'}</span></div>
         <div className="hud-divider"/>
         <div className="hud-grid">
           <div><span>ALT · REF POINT</span><strong>{droneTelemetry.altitude.toFixed(1)} m</strong></div>
@@ -3715,7 +3939,7 @@ export default function App() {
           <div><span>LONGITUDE</span><strong>{formatCoordinate(droneTelemetry.longitude)}</strong></div>
           <div><span>HEADING</span><strong>{String(droneTelemetry.heading).padStart(3, '0')}° {headingCardinal}</strong></div>
           <div><span>VERTICAL SPEED</span><strong>{droneTelemetry.verticalSpeed > 0.05 ? `+${droneTelemetry.verticalSpeed.toFixed(1)} m/s` : droneTelemetry.verticalSpeed < -0.05 ? `${droneTelemetry.verticalSpeed.toFixed(1)} m/s` : '0.0 m/s'}</strong></div>
-          <div><span>CAMERA</span><strong>{cameraMode === 'ground' ? 'FOLLOW' : cameraMode === 'overhead' ? 'SATELLITE' : cameraMode.toUpperCase()}</strong></div>
+          <div><span>CAMERA</span><strong>{cameraMode === 'ground' ? 'FOLLOW' : cameraMode === 'overhead' ? 'SATELLITE' : cameraMode === 'orbit' ? 'CINEMATIC' : cameraMode.toUpperCase()}</strong></div>
         </div>
         {result && (
           <div className="hud-eclipse-status">
