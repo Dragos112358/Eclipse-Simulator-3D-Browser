@@ -740,27 +740,16 @@ export default function App() {
   const restoreOpticsCamera = useCallback(() => {
     const viewer = viewerRef.current;
     if (!viewer || viewer.isDestroyed()) return;
-    const pose = opticsSavedPoseRef.current;
+    // Release only the celestial lock. The scene preUpdate loop will put the
+    // camera back on the drone's current live chase pose; restoring a saved
+    // pose here would jump backwards if the drone moved while tracking.
     opticsModeRef.current = false;
     opticsTargetRef.current = 'Free (None)';
+    opticsSavedPoseRef.current = null;
     setOpticsTarget('Free (None)');
     setOpticsBodyInfo(null);
-    if (pose) {
-      viewer.camera.setView({
-        destination: Cartesian3.clone(pose.position),
-        orientation: {
-          direction: Cartesian3.clone(pose.direction),
-          up: Cartesian3.clone(pose.up),
-        },
-      });
-      opticsSavedPoseRef.current = null;
-    }
-    const restoreFrustum = viewer.camera.frustum;
-    if ('fov' in restoreFrustum && typeof restoreFrustum.fov === 'number') {
-      restoreFrustum.fov = CesiumMath.toRadians(opticsSavedFovRef.current);
-    }
-    opticsFovRef.current = opticsSavedFovRef.current;
-    setOpticsFov(opticsSavedFovRef.current);
+    // Keep the current optical FOV. Zoom is global and remains active in free
+    // drone mode, not only while an astronomical target is selected.
     viewer.scene.requestRender();
   }, []);
 
@@ -968,20 +957,11 @@ export default function App() {
   }, [localCircumstancesResult, localObserverSnapshot]);
 
   const zoomBy = useCallback((direction: -1 | 1) => {
-    // Optical zoom changes only the frustum; it must not move the drone camera.
-    if (opticsModeRef.current && opticsTargetRef.current !== 'Free (None)') {
-      setOpticsFovValue(opticsFovRef.current * (direction > 0 ? 1.25 : 0.8));
-      return;
-    }
-    if (cameraModeRef.current === 'ground') {
-      groundCameraDistanceRef.current = clamp(groundCameraDistanceRef.current * (direction > 0 ? 1.2 : 1 / 1.2), 5, 120);
-    } else {
-      overheadCameraHeightRef.current = clamp(
-        overheadCameraHeightRef.current * (direction > 0 ? 1.3 : 1 / 1.3),
-        OVERHEAD_CAMERA_MIN_HEIGHT_M,
-        OVERHEAD_CAMERA_MAX_HEIGHT_M,
-      );
-    }
+    // Global zoom is optical in every camera mode, with or without a target.
+    // FOV changes only; camera position, chase distance and drone altitude stay put.
+    setOpticsFovValue(
+      clamp(opticsFovRef.current * (direction > 0 ? 1.25 : 0.8), 0.00001, 135),
+    );
   }, [setOpticsFovValue]);
 
   const toggleCameraMode = useCallback(() => {
@@ -1105,6 +1085,16 @@ export default function App() {
         shouldAnimate: false,
       });
       viewerRef.current = viewer;
+      // The optical FOV is global, including the free drone-camera mode.
+      // Start from Cesium's actual frustum value so the first wheel movement
+      // never jumps from a hard-coded 90 degrees.
+      const initialCameraFrustum = viewer.camera.frustum;
+      if ('fov' in initialCameraFrustum && typeof initialCameraFrustum.fov === 'number') {
+        const initialCameraFov = CesiumMath.toDegrees(initialCameraFrustum.fov);
+        opticsFovRef.current = initialCameraFov;
+        opticsSavedFovRef.current = initialCameraFov;
+        setOpticsFov(initialCameraFov);
+      }
       viewer.scene.backgroundColor = Color.fromCssColorString('#07111b') ?? Color.BLACK;
       viewer.scene.globe.baseColor = Color.fromCssColorString('#18334a') ?? Color.BLUE;
       viewer.scene.globe.enableLighting = true;
@@ -1389,22 +1379,21 @@ export default function App() {
       window.addEventListener('pointerup', onPointerUp);
 
       onWheel = (event) => {
+        const target = event.target as HTMLElement | null;
+        if (target?.closest(
+          '.optics-panel, .time-control-panel, .main-menu-panel, .eclipse-panel, .local-circumstances-panel, .location-placement-panel, input, textarea, select'
+        )) return;
+
         event.preventDefault();
         const multiplier = Math.exp(event.deltaY * 0.0012);
-        if (opticsModeRef.current && opticsTargetRef.current !== 'Free (None)') {
-          // Wheel zoom is optical while a celestial object is locked.
-          setOpticsFovValue(clamp(opticsFovRef.current * multiplier, 0.00001, 135));
-          return;
-        }
-        if (cameraModeRef.current === 'ground') {
-          groundCameraDistanceRef.current = clamp(groundCameraDistanceRef.current * multiplier, 5, 120);
-        } else {
-          overheadCameraHeightRef.current = clamp(
-            overheadCameraHeightRef.current * multiplier,
-            OVERHEAD_CAMERA_MIN_HEIGHT_M,
-            OVERHEAD_CAMERA_MAX_HEIGHT_M,
-          );
-        }
+        // Wheel zoom always changes FOV, in ground/overhead mode and whether
+        // a celestial target is selected or not. It never translates the camera.
+        const currentViewer = activeViewer();
+        const frustum = currentViewer?.camera.frustum;
+        const actualFov = frustum && 'fov' in frustum && typeof frustum.fov === 'number'
+          ? CesiumMath.toDegrees(frustum.fov)
+          : opticsFovRef.current;
+        setOpticsFovValue(clamp(actualFov * multiplier, 0.00001, 135));
       };
       host.addEventListener('wheel', onWheel, { passive: false });
 
