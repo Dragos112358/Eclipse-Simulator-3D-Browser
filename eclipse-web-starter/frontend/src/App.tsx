@@ -45,6 +45,7 @@ import { PLANET_TEXTURES, SATURN_RINGS_TEXTURE } from './celestial-textures';
 
 // CAMERA_PERSPECTIVES_WSL_PATCH_V1
 // CAMERA_ORBIT_DYNAMICS_V2
+// ORBITAL_MOUSE_LOOK_NADIR_V1
 type CameraMode = 'ground' | 'overhead' | 'fpv' | 'orbit' | 'leo' | 'geo';
 type DroneState = {
   longitude: number;
@@ -73,6 +74,9 @@ type OrbitalMotion = {
   angularRateRadS: number;
   orbitalSpeedMps: number;
   elapsedSeconds: number;
+  // User-controlled yaw and camera pitch; orbit trajectory is not affected.
+  lookYawOffsetRad: number;
+  lookPitchRad: number;
   returnPose: OrbitalReturnPose;
 };
 
@@ -1332,6 +1336,8 @@ export default function App() {
         angularRateRadS: speedMps / radiusM,
         orbitalSpeedMps: speedMps,
         elapsedSeconds: 0,
+        lookYawOffsetRad: 0,
+        lookPitchRad: CesiumMath.toRadians(-80),
         returnPose,
       };
       state.latitude = latitude;
@@ -1964,8 +1970,21 @@ export default function App() {
             state.velocityEast = Cartesian3.dot(earthFixedInertialVelocity, east);
             state.velocityNorth = Cartesian3.dot(earthFixedInertialVelocity, north);
             state.velocityUp = Cartesian3.dot(earthFixedInertialVelocity, up);
-            state.heading = (Math.atan2(state.velocityEast, state.velocityNorth) + Math.PI * 2) % (Math.PI * 2);
-            state.pitch = Math.atan2(state.velocityUp, Math.hypot(state.velocityEast, state.velocityNorth));
+            const orbitalTrackHeading = Math.atan2(state.velocityEast, state.velocityNorth);
+            if (dronePointerRef.current.active) {
+              orbitalMotion.lookYawOffsetRad += dronePointerRef.current.dx * 0.0025;
+              orbitalMotion.lookPitchRad = clamp(
+                orbitalMotion.lookPitchRad - dronePointerRef.current.dy * DRONE_LOOK_PITCH_SENSITIVITY,
+                CesiumMath.toRadians(-89),
+                CesiumMath.toRadians(89),
+              );
+              dronePointerRef.current.dx = 0;
+              dronePointerRef.current.dy = 0;
+            }
+            state.heading = ((orbitalTrackHeading + orbitalMotion.lookYawOffsetRad) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+            // Camera-only pitch. The model matrix below is still built with
+            // zero pitch and roll, preserving the permanent belly-to-Earth attitude.
+            state.pitch = orbitalMotion.lookPitchRad;
             droneAltitudeOffsetRef.current = state.altitude - droneReferenceElevationRef.current;
             speedNow = orbitalMotion.orbitalSpeedMps;
           } else {
@@ -2368,38 +2387,30 @@ export default function App() {
               cinematicCosPitch,
             );
           } else if (cameraModeRef.current === 'leo' || cameraModeRef.current === 'geo') {
-            // The drone itself is physically on orbit. Follow it from behind so
-            // the vehicle remains visible with Earth in the background.
-            const orbitalTrailDistance = cameraModeRef.current === 'leo' ? 42 : 58;
-            const orbitalCameraHeight = cameraModeRef.current === 'leo' ? 15 : 18;
-            const orbitalForwardEast = Math.sin(state.heading);
-            const orbitalForwardNorth = Math.cos(state.heading);
+            // Orbital look: the drone stays nadir-aligned; mouse drag controls its
+            // yaw around local up and the independent camera pitch/gimbal.
+            const orbitalLookPitch = clamp(
+              state.pitch,
+              CesiumMath.toRadians(-89),
+              CesiumMath.toRadians(89),
+            );
+            const orbitalLookCos = Math.cos(orbitalLookPitch);
+            const orbitalLookSin = Math.sin(orbitalLookPitch);
             cameraOffsetEnu = new Cartesian3(
-              -orbitalForwardEast * orbitalTrailDistance,
-              -orbitalForwardNorth * orbitalTrailDistance,
-              orbitalCameraHeight,
+              -Math.sin(state.heading) * 2.5,
+              -Math.cos(state.heading) * 2.5,
+              1.8,
             );
             directionEnu = new Cartesian3(
-              orbitalForwardEast * orbitalTrailDistance,
-              orbitalForwardNorth * orbitalTrailDistance,
-              -orbitalCameraHeight,
+              Math.sin(state.heading) * orbitalLookCos,
+              Math.cos(state.heading) * orbitalLookCos,
+              orbitalLookSin,
             );
-            Cartesian3.normalize(directionEnu, directionEnu);
-            const radialUp = new Cartesian3(0, 0, 1);
-            upEnu = Cartesian3.subtract(
-              radialUp,
-              Cartesian3.multiplyByScalar(
-                directionEnu,
-                Cartesian3.dot(radialUp, directionEnu),
-                new Cartesian3(),
-              ),
-              new Cartesian3(),
+            upEnu = new Cartesian3(
+              -Math.sin(state.heading) * orbitalLookSin,
+              -Math.cos(state.heading) * orbitalLookSin,
+              orbitalLookCos,
             );
-            if (Cartesian3.magnitudeSquared(upEnu) < 1e-10) {
-              upEnu = new Cartesian3(0, 1, 0);
-            } else {
-              Cartesian3.normalize(upEnu, upEnu);
-            }
           } else {
             // Satellite / nadir view (the original overhead camera).
             cameraOffsetEnu = new Cartesian3(0, 0, overheadCameraHeightRef.current);
@@ -3960,7 +3971,13 @@ export default function App() {
       </div>
 
       <div className="bottom-hints">
-        {cameraMode === 'overhead' ? (
+        {cameraMode === 'leo' || cameraMode === 'geo' ? (
+          <>
+            <span>DRAG MOUSE · YAW / LOOK</span>
+            <span>DRONE ATTITUDE · BELLY TO EARTH</span>
+            <span>DEFAULT VIEW · NADIR</span>
+          </>
+        ) : cameraMode === 'overhead' ? (
           <>
             <span>CLICK TERRAIN · TELEPORT DRONE</span>
             <span>SCROLL OR ± · ZOOM</span>
