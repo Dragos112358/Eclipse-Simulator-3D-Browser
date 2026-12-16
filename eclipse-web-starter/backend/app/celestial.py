@@ -4,14 +4,17 @@ import math
 from typing import Any
 
 from skyfield.api import Star, wgs84
+from skyfield.framelib import itrs
 
 AU_KM = 149_597_870.7
 EARTH_EQUATORIAL_RADIUS_KM = 6_378.137
 SATURN_RING_OUTER_RADIUS_KM = 136_780.0
-RATE_INTERVAL_SECONDS = 60.0
+# Five equally spaced samples cover +/- one hour around the requested instant.
+# At 3,000x playback and a 0.5 s request cadence this leaves ample room for
+# local request latency while keeping the interpolation local and well behaved.
+POSITION_SAMPLE_STEP_SECONDS = 1_800.0
+POSITION_SAMPLE_OFFSETS_SECONDS = (-3_600.0, -1_800.0, 0.0, 1_800.0, 3_600.0)
 
-# Physical mean radii in km. DE440 supplies the barycentres for the giant planets;
-# their offsets from the planet centres are negligible at observer-to-planet range.
 BODIES: tuple[tuple[str, str, float], ...] = (
     ("Sun", "sun", 695_700.0),
     ("Moon", "moon", 1_737.4),
@@ -41,6 +44,18 @@ def _enu_direction(altitude_deg: float, azimuth_deg: float) -> tuple[float, floa
     )
 
 
+def _apparent_ecef_km(apparent: Any, observer_ecef_km: Any) -> list[float]:
+    """Convert an apparent topocentric ray into an Earth-fixed target point.
+
+    ``frame_xyz(itrs)`` is the apparent observer-to-body vector in ITRS. Adding
+    the observer's fixed ITRS location yields a global ECEF point. This lets the
+    browser move the observer/camera without mixing an old ENU frame with a new
+    drone position.
+    """
+    relative_ecef = apparent.frame_xyz(itrs).km
+    return [float(observer_ecef_km[i] + relative_ecef[i]) for i in range(3)]
+
+
 def calculate_celestial_positions(
     module: Any,
     *,
@@ -55,33 +70,48 @@ def calculate_celestial_positions(
     elevation_m: float = 0.0,
     ephemeris_name: str = "de440.bsp",
 ) -> dict[str, Any]:
-    """Return topocentric apparent positions, physical angular sizes and rates.
+    """Return apparent celestial data and five global ECEF interpolation points.
 
-    Skyfield's apparent() accounts for light-time, aberration and gravitational
-    deflection. altaz(pressure_mbar=0) deliberately omits atmospheric refraction.
-    Rates are one-second finite differences in simulation time so the browser can
-    smoothly interpolate between DE440 samples even when the clock is accelerated.
+    Topocentric apparent alt/az, distances and angular sizes remain available for
+    telescope information. For scene placement, each body additionally carries
+    five apparent ECEF positions at -3600, -1800, 0, +1800 and +3600 seconds.
+    The frontend evaluates a bounded 4th-degree Lagrange interpolant every frame;
+    it does not extrapolate stale ENU directions or astronomical distances.
     """
     t = module.build_tt_time(year, month, day, hour, minute, second)
-    t_next = module.ts.tt_jd(float(t.tt) + RATE_INTERVAL_SECONDS / 86400.0)
-    t_next2 = module.ts.tt_jd(float(t.tt) - RATE_INTERVAL_SECONDS / 86400.0)
-    observer = module.earth + wgs84.latlon(
+    sample_times = [
+        module.ts.tt_jd(float(t.tt) + offset / 86400.0)
+        for offset in POSITION_SAMPLE_OFFSETS_SECONDS
+    ]
+
+    observer_location = wgs84.latlon(
         float(latitude),
         float(longitude),
         elevation_m=float(elevation_m),
     )
-    observer_at_t = observer.at(t)
-    observer_at_next = observer.at(t_next)
-    observer_at_next2 = observer.at(t_next2)
+    observer = module.earth + observer_location
+    observer_samples = [observer.at(sample_time) for sample_time in sample_times]
+    observer_ecef_km = observer_location.itrs_xyz.km
+
     observer_height_km = max(0.0, float(elevation_m)) / 1000.0
     horizon_dip_deg = math.degrees(
         math.acos(EARTH_EQUATORIAL_RADIUS_KM / (EARTH_EQUATORIAL_RADIUS_KM + observer_height_km))
     )
 
     bodies: dict[str, dict[str, Any]] = {}
+    sample_step = POSITION_SAMPLE_STEP_SECONDS
     for name, ephemeris_key, radius_km in BODIES:
         body = module.planets[ephemeris_key]
-        apparent = observer_at_t.observe(body).apparent()
+        apparent_samples = [
+            observer_at.observe(body).apparent()
+            for observer_at in observer_samples
+        ]
+        ecef_samples = [
+            _apparent_ecef_km(apparent, observer_ecef_km)
+            for apparent in apparent_samples
+        ]
+
+        apparent = apparent_samples[2]
         altitude, azimuth, distance = apparent.altaz(pressure_mbar=0.0)
         distance_km = float(distance.km)
         angular_diameter_deg = math.degrees(
@@ -89,37 +119,33 @@ def calculate_celestial_positions(
         )
         right_ascension, declination, _ = apparent.radec(epoch="date")
 
-        # Local apparent rates per simulation second. Azimuth is unwrapped at 0/360.
-        future_apparent = observer_at_next.observe(body).apparent()
-        # The legacy future2 variable now carries the symmetric t-h sample.\n        future2_apparent = observer_at_next2.observe(body).apparent()
-        future_altitude, future_azimuth, future_distance = future_apparent.altaz(pressure_mbar=0.0)
-        future_distance_km = float(future_distance.km)
-        future2_altitude, future2_azimuth, future2_distance = future2_apparent.altaz(pressure_mbar=0.0)
-        future2_distance_km = float(future2_distance.km)
+        # Adjacent +/- 30 minute samples supply backwards-compatible telemetry.
+        previous_apparent = apparent_samples[1]
+        next_apparent = apparent_samples[3]
+        previous_altitude, previous_azimuth, previous_distance = previous_apparent.altaz(pressure_mbar=0.0)
+        next_altitude, next_azimuth, next_distance = next_apparent.altaz(pressure_mbar=0.0)
+        previous_distance_km = float(previous_distance.km)
+        next_distance_km = float(next_distance.km)
+        previous_altitude_deg = float(previous_altitude.degrees)
+        next_altitude_deg = float(next_altitude.degrees)
+        previous_azimuth_deg = float(previous_azimuth.degrees)
+        next_azimuth_deg = float(next_azimuth.degrees)
+        previous_direction = _enu_direction(previous_altitude_deg, previous_azimuth_deg)
+        current_direction = _enu_direction(float(altitude.degrees), float(azimuth.degrees))
+        next_direction = _enu_direction(next_altitude_deg, next_azimuth_deg)
+
         previous_angular_diameter_deg = math.degrees(
-            2.0 * math.asin(min(1.0, radius_km / future2_distance_km))
+            2.0 * math.asin(min(1.0, radius_km / previous_distance_km))
         )
-        future_angular_diameter_deg = math.degrees(
-            2.0 * math.asin(min(1.0, radius_km / future_distance_km))
+        next_angular_diameter_deg = math.degrees(
+            2.0 * math.asin(min(1.0, radius_km / next_distance_km))
         )
-        altitude_deg = float(altitude.degrees)
-        azimuth_deg = float(azimuth.degrees)
-        # Interpolate the unit sight-line in ENU vector space rather than
-        # scalar azimuth: this stays continuous while a body crosses zenith.
-        direction_enu = _enu_direction(altitude_deg, azimuth_deg)
-        future_direction_enu = _enu_direction(
-            float(future_altitude.degrees),
-            float(future_azimuth.degrees),
-        )
-        future2_direction_enu = _enu_direction(
-            float(future2_altitude.degrees),
-            float(future2_azimuth.degrees),
-        )
+
         bodies[name] = {
             "name": name,
             "position_reference": "planetary_system_barycenter" if "barycenter" in ephemeris_key else "body_center",
-            "altitude_deg": altitude_deg,
-            "azimuth_deg": azimuth_deg,
+            "altitude_deg": float(altitude.degrees),
+            "azimuth_deg": float(azimuth.degrees),
             "distance_km": distance_km,
             "distance_au": distance_km / AU_KM,
             "physical_radius_km": radius_km,
@@ -127,32 +153,37 @@ def calculate_celestial_positions(
             "angular_diameter_arcsec": angular_diameter_deg * 3600.0,
             "right_ascension_deg": float(right_ascension.degrees),
             "declination_deg": float(declination.degrees),
-            "direction_enu": list(direction_enu),
+            "direction_enu": list(current_direction),
             "direction_rate_enu_per_s": [
-                (future_direction_enu[index] - future2_direction_enu[index]) / (2.0 * RATE_INTERVAL_SECONDS)
-                for index in range(3)
+                (next_direction[i] - previous_direction[i]) / (2.0 * sample_step)
+                for i in range(3)
             ],
             "direction_acceleration_enu_per_s2": [
-                (future_direction_enu[index] - 2.0 * direction_enu[index] + future2_direction_enu[index]) / (RATE_INTERVAL_SECONDS ** 2)
-                for index in range(3)
+                (next_direction[i] - 2.0 * current_direction[i] + previous_direction[i]) / (sample_step ** 2)
+                for i in range(3)
             ],
-            "altitude_rate_deg_per_s": (float(future_altitude.degrees) - float(future2_altitude.degrees)) / (2.0 * RATE_INTERVAL_SECONDS),
-            "altitude_acceleration_deg_per_s2": (float(future_altitude.degrees) - 2.0 * altitude_deg + float(future2_altitude.degrees)) / (RATE_INTERVAL_SECONDS ** 2),
-            "azimuth_rate_deg_per_s": _wrap_degrees_delta(float(future_azimuth.degrees) - float(future2_azimuth.degrees)) / (2.0 * RATE_INTERVAL_SECONDS),
-            "distance_rate_km_per_s": (future_distance_km - future2_distance_km) / (2.0 * RATE_INTERVAL_SECONDS),
-            "distance_acceleration_km_per_s2": (future_distance_km - 2.0 * distance_km + future2_distance_km) / (RATE_INTERVAL_SECONDS ** 2),
-            "angular_diameter_rate_arcsec_per_s": (future_angular_diameter_deg - previous_angular_diameter_deg) * 3600.0 / (2.0 * RATE_INTERVAL_SECONDS),
-            # Include the partial disc if any part is above the geometric horizon.
-            "above_horizon": bool(altitude_deg + angular_diameter_deg / 2.0 >= -horizon_dip_deg),
+            "altitude_rate_deg_per_s": (next_altitude_deg - previous_altitude_deg) / (2.0 * sample_step),
+            "altitude_acceleration_deg_per_s2": (
+                next_altitude_deg - 2.0 * float(altitude.degrees) + previous_altitude_deg
+            ) / (sample_step ** 2),
+            "azimuth_rate_deg_per_s": _wrap_degrees_delta(next_azimuth_deg - previous_azimuth_deg) / (2.0 * sample_step),
+            "distance_rate_km_per_s": (next_distance_km - previous_distance_km) / (2.0 * sample_step),
+            "distance_acceleration_km_per_s2": (
+                next_distance_km - 2.0 * distance_km + previous_distance_km
+            ) / (sample_step ** 2),
+            "angular_diameter_rate_arcsec_per_s": (
+                next_angular_diameter_deg - previous_angular_diameter_deg
+            ) * 3600.0 / (2.0 * sample_step),
+            "position_ecef_samples_km": ecef_samples,
+            "above_horizon": bool(
+                float(altitude.degrees) + angular_diameter_deg / 2.0 >= -horizon_dip_deg
+            ),
         }
 
-    # IAU/NASA J2000 Saturn pole model with small secular corrections.
-    # Position angle is derived in the observer's local ENU sky plane.
-    centuries = (float(t.tt) - 2_451_545.0) / 36_525.0
-    centuries_next = (float(t_next.tt) - 2_451_545.0) / 36_525.0
-    centuries_next2 = (float(t_next2.tt) - 2_451_545.0) / 36_525.0
-
-    def observe_saturn_pole(century: float, observer_at: Any) -> tuple[float, float]:
+    # IAU/NASA Saturn pole model. The same centred samples keep ring orientation
+    # telemetry consistent with the body interpolation window.
+    def observe_saturn_pole(sample_time: Any, observer_at: Any) -> tuple[float, float]:
+        century = (float(sample_time.tt) - 2_451_545.0) / 36_525.0
         pole_ra_deg = 40.589 - 0.036 * century
         pole_dec_deg = 83.537 - 0.004 * century
         pole_star = Star(ra_hours=pole_ra_deg / 15.0, dec_degrees=pole_dec_deg)
@@ -160,13 +191,12 @@ def calculate_celestial_positions(
         pole_altitude, pole_azimuth, _ = apparent_pole.altaz(pressure_mbar=0.0)
         return float(pole_altitude.degrees), float(pole_azimuth.degrees)
 
-    pole_altitude_deg, pole_azimuth_deg = observe_saturn_pole(centuries, observer_at_t)
-    pole_altitude_next_deg, pole_azimuth_next_deg = observe_saturn_pole(centuries_next, observer_at_next)
-    pole_altitude_next2_deg, pole_azimuth_next2_deg = observe_saturn_pole(centuries_next2, observer_at_next2)
-
+    pole_previous = observe_saturn_pole(sample_times[1], observer_samples[1])
+    pole_current = observe_saturn_pole(sample_times[2], observer_samples[2])
+    pole_next = observe_saturn_pole(sample_times[3], observer_samples[3])
     saturn = bodies["Saturn"]
     line_of_sight = _enu_direction(saturn["altitude_deg"], saturn["azimuth_deg"])
-    pole_direction = _enu_direction(pole_altitude_deg, pole_azimuth_deg)
+    pole_direction = _enu_direction(pole_current[0], pole_current[1])
     pole_dot = sum(a * b for a, b in zip(line_of_sight, pole_direction))
     pole_projected = tuple(
         pole_direction[i] - pole_dot * line_of_sight[i] for i in range(3)
@@ -187,15 +217,23 @@ def calculate_celestial_positions(
         "ring_outer_radius_km": SATURN_RING_OUTER_RADIUS_KM,
         "ring_projected_ratio": abs(pole_dot),
         "ring_position_angle_deg": position_angle,
-        "saturn_pole_altitude_deg": pole_altitude_deg,
-        "saturn_pole_azimuth_deg": pole_azimuth_deg,
-        "saturn_pole_altitude_rate_deg_per_s": (pole_altitude_next_deg - pole_altitude_next2_deg) / (2.0 * RATE_INTERVAL_SECONDS),
-        "saturn_pole_azimuth_rate_deg_per_s": _wrap_degrees_delta(pole_azimuth_next_deg - pole_azimuth_next2_deg) / (2.0 * RATE_INTERVAL_SECONDS),
+        "saturn_pole_altitude_deg": pole_current[0],
+        "saturn_pole_azimuth_deg": pole_current[1],
+        "saturn_pole_altitude_rate_deg_per_s": (pole_next[0] - pole_previous[0]) / (2.0 * sample_step),
+        "saturn_pole_azimuth_rate_deg_per_s": _wrap_degrees_delta(pole_next[1] - pole_previous[1]) / (2.0 * sample_step),
     })
 
     return {
         "ephemeris": ephemeris_name,
-        "rate_interval_seconds": RATE_INTERVAL_SECONDS,
+        "rate_interval_seconds": sample_step,
+        "position_sample_offsets_seconds": list(POSITION_SAMPLE_OFFSETS_SECONDS),
+        "observer": {
+            "latitude": float(latitude),
+            "longitude": float(longitude),
+            "elevation_m": float(elevation_m),
+            "horizon_dip_deg": horizon_dip_deg,
+            "position_ecef_km": [float(value) for value in observer_ecef_km],
+        },
         "simulation_time": {
             "year": year,
             "month": month,
@@ -203,12 +241,6 @@ def calculate_celestial_positions(
             "hour": hour,
             "minute": minute,
             "second": second,
-        },
-        "observer": {
-            "latitude": float(latitude),
-            "longitude": float(longitude),
-            "elevation_m": float(elevation_m),
-            "horizon_dip_deg": horizon_dip_deg,
         },
         "bodies": bodies,
     }

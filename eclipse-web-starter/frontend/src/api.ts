@@ -93,6 +93,8 @@ export type CelestialBodyPosition = {
   right_ascension_deg: number;
   declination_deg: number;
   direction_enu: [number, number, number];
+  /** Five global ECEF points at -3600, -1800, 0, +1800 and +3600 simulated seconds. */
+  position_ecef_samples_km: [number, number, number][];
   direction_rate_enu_per_s: [number, number, number];
   direction_acceleration_enu_per_s2: [number, number, number];
   altitude_rate_deg_per_s: number;

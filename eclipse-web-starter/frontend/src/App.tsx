@@ -164,6 +164,41 @@ type DroneModelRig = {
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 const wrapLongitude = (value: number) => ((value + 180) % 360 + 360) % 360 - 180;
 
+
+// Unreal-style celestial rendering: keep sky objects close to the camera,
+// while their directions come from global ECEF coordinates and physical sizes.
+const CELESTIAL_VISUAL_DISTANCE_M = 50_000_000; // 50,000 km, same as OrbitalManager.
+const CELESTIAL_ECEF_SAMPLE_STEP_SECONDS = 1_800;
+const CELESTIAL_ECEF_MAX_OFFSET_SECONDS = 3_600;
+
+type CelestialEcefSamples = [number, number, number][];
+
+function interpolateCelestialEcefKm(
+  samples: CelestialEcefSamples | undefined,
+  deltaSeconds: number,
+): Cartesian3 | null {
+  if (!samples || samples.length !== 5) return null;
+  const x = clamp(
+    deltaSeconds / CELESTIAL_ECEF_SAMPLE_STEP_SECONDS,
+    -2,
+    2,
+  );
+  const nodes = [-2, -1, 0, 1, 2];
+  let px = 0;
+  let py = 0;
+  let pz = 0;
+  for (let i = 0; i < nodes.length; i += 1) {
+    let weight = 1;
+    for (let j = 0; j < nodes.length; j += 1) {
+      if (i !== j) weight *= (x - nodes[j]) / (nodes[i] - nodes[j]);
+    }
+    px += samples[i][0] * weight;
+    py += samples[i][1] * weight;
+    pz += samples[i][2] * weight;
+  }
+  return new Cartesian3(px, py, pz);
+}
+
 /** Samples only the terrain provider (not clouds, entities or other scene primitives).
  * Cesium terrain Cartographic heights are WGS84 ellipsoid heights in metres.
  */
@@ -1724,32 +1759,49 @@ export default function App() {
             new Matrix4(),
           );
           const celestialDeltaSeconds = celestialSampleTimeRef.current
-              ? clamp(JulianDate.secondsDifference(current.clock.currentTime, celestialSampleTimeRef.current), -1800, 1800)
+            ? clamp(
+                JulianDate.secondsDifference(current.clock.currentTime, celestialSampleTimeRef.current),
+                -CELESTIAL_ECEF_MAX_OFFSET_SECONDS,
+                CELESTIAL_ECEF_MAX_OFFSET_SECONDS,
+              )
             : 0;
+          const celestialDirectionsEnu: Record<string, Cartesian3> = {};
           if (celestialSampleTimeRef.current) {
+            const fixedToEnu = Matrix4.inverseTransformation(droneEnuFrame, new Matrix4());
+            const cameraPosition = Cartesian3.clone(current.camera.positionWC, new Cartesian3());
             for (const [bodyName, body] of Object.entries(celestialPositionsRef.current)) {
-              const altitudeDegrees = body.altitude_deg + (body.altitude_rate_deg_per_s ?? 0) * celestialDeltaSeconds + 0.5 * (body.altitude_acceleration_deg_per_s2 ?? 0) * celestialDeltaSeconds * celestialDeltaSeconds;
-              const directionEnu = new Cartesian3(
-                body.direction_enu[0] + body.direction_rate_enu_per_s[0] * celestialDeltaSeconds + 0.5 * body.direction_acceleration_enu_per_s2[0] * celestialDeltaSeconds * celestialDeltaSeconds,
-                body.direction_enu[1] + body.direction_rate_enu_per_s[1] * celestialDeltaSeconds,
-                body.direction_enu[2] + body.direction_rate_enu_per_s[2] * celestialDeltaSeconds,
-              );
+              const ecefKm = interpolateCelestialEcefKm(body.position_ecef_samples_km, celestialDeltaSeconds);
+              if (!ecefKm) continue;
+              const targetEcef = Cartesian3.multiplyByScalar(ecefKm, 1000, new Cartesian3());
+              const observerToBody = Cartesian3.subtract(targetEcef, dronePosition, new Cartesian3());
+              const distanceM = Cartesian3.magnitude(observerToBody);
+              if (!Number.isFinite(distanceM) || distanceM <= 1) continue;
+              const distanceKm = distanceM / 1000;
+              const directionFixed = Cartesian3.divideByScalar(observerToBody, distanceM, new Cartesian3());
+              const directionEnu = Matrix4.multiplyByPointAsVector(fixedToEnu, directionFixed, new Cartesian3());
               Cartesian3.normalize(directionEnu, directionEnu);
-              const directionFixed = Matrix4.multiplyByPointAsVector(
-                droneEnuFrame,
-                directionEnu,
-                new Cartesian3(),
+              celestialDirectionsEnu[bodyName] = directionEnu;
+
+              const altitudeDegrees = CesiumMath.toDegrees(
+                Math.atan2(directionEnu.z, Math.hypot(directionEnu.x, directionEnu.y)),
               );
-              Cartesian3.normalize(directionFixed, directionFixed);
-              const distanceKm = Math.max(
-                1,
-                body.distance_km + (body.distance_rate_km_per_s ?? 0) * celestialDeltaSeconds + 0.5 * (body.distance_acceleration_km_per_s2 ?? 0) * celestialDeltaSeconds * celestialDeltaSeconds,
+              const angularRadiusDegrees = CesiumMath.toDegrees(
+                Math.asin(clamp(body.physical_radius_km / distanceKm, 0, 1)),
               );
+
+              // Visual proxy at fixed camera range, matching the original Unreal
+              // OrbitalManager's PlanetVisualDistanceKm. The angular size remains
+              // physical, but Cesium no longer renders objects billions of km away.
+              const cameraToBody = Cartesian3.subtract(targetEcef, cameraPosition, new Cartesian3());
+              const cameraDistance = Cartesian3.magnitude(cameraToBody);
+              if (cameraDistance <= 1) continue;
+              Cartesian3.divideByScalar(cameraToBody, cameraDistance, cameraToBody);
               const bodyPosition = Cartesian3.add(
-                dronePosition,
-                Cartesian3.multiplyByScalar(directionFixed, distanceKm * 1000, new Cartesian3()),
+                cameraPosition,
+                Cartesian3.multiplyByScalar(cameraToBody, CELESTIAL_VISUAL_DISTANCE_M, new Cartesian3()),
                 new Cartesian3(),
               );
+
               const bodyEntity = current.entities.getById(`celestial-${bodyName.toLowerCase()}`);
               if (bodyEntity) {
                 if (bodyEntity.position instanceof ConstantPositionProperty) {
@@ -1757,19 +1809,13 @@ export default function App() {
                 } else {
                   bodyEntity.position = new ConstantPositionProperty(bodyPosition);
                 }
-                const angularRadiusDegrees = CesiumMath.toDegrees(
-                  Math.asin(clamp(body.physical_radius_km / distanceKm, 0, 1)),
-                );
                 bodyEntity.show = altitudeDegrees + angularRadiusDegrees >= -celestialHorizonDipRef.current;
               }
               if (bodyName === 'Saturn') {
                 const rings = current.entities.getById('celestial-saturn-rings');
                 if (rings) {
-                  if (rings.position instanceof ConstantPositionProperty) {
-                    rings.position.setValue(bodyPosition);
-                  } else {
-                    rings.position = new ConstantPositionProperty(bodyPosition);
-                  }
+                  if (rings.position instanceof ConstantPositionProperty) rings.position.setValue(bodyPosition);
+                  else rings.position = new ConstantPositionProperty(bodyPosition);
                   rings.show = bodyEntity?.show ?? false;
                 }
               }
@@ -1810,11 +1856,9 @@ export default function App() {
             // Keep the camera just above the observer and continuously align it
             // with the current DE440 topocentric altitude/azimuth of the selected body.
             cameraOffsetEnu = new Cartesian3(0, 0, 2.5);
-            directionEnu = new Cartesian3(
-              trackedBody.direction_enu[0] + trackedBody.direction_rate_enu_per_s[0] * celestialDeltaSeconds + 0.5 * trackedBody.direction_acceleration_enu_per_s2[0] * celestialDeltaSeconds * celestialDeltaSeconds,
-              trackedBody.direction_enu[1] + trackedBody.direction_rate_enu_per_s[1] * celestialDeltaSeconds + 0.5 * trackedBody.direction_acceleration_enu_per_s2[1] * celestialDeltaSeconds * celestialDeltaSeconds,
-              trackedBody.direction_enu[2] + trackedBody.direction_rate_enu_per_s[2] * celestialDeltaSeconds + 0.5 * trackedBody.direction_acceleration_enu_per_s2[2] * celestialDeltaSeconds * celestialDeltaSeconds,
-            );
+            directionEnu = celestialDirectionsEnu[opticsTargetRef.current]
+              ? Cartesian3.clone(celestialDirectionsEnu[opticsTargetRef.current], new Cartesian3())
+              : new Cartesian3(...trackedBody.direction_enu);
             Cartesian3.normalize(directionEnu, directionEnu);
             // Preserve camera roll continuously as the target crosses zenith.
             // Project the previous camera-up vector into the new view plane.
@@ -2083,6 +2127,7 @@ export default function App() {
 
         celestialPositionsRef.current = sample.bodies;
         celestialSampleTimeRef.current = ephemerisSampleTime;
+        if (opticsTargetRef.current !== 'Free (None)') setOpticsError('');
         celestialHorizonDipRef.current = sample.observer.horizon_dip_deg;
         const observerPosition = Cartesian3.fromDegrees(
           observer.longitude,
@@ -2094,35 +2139,32 @@ export default function App() {
           Ellipsoid.WGS84,
           new Matrix4(),
         );
+        const cameraPosition = Cartesian3.clone(currentViewer.camera.positionWC, new Cartesian3());
         const worldPositions: Record<string, Cartesian3> = {};
-        let maximumDistanceM = 0;
+        let maximumDistanceM = CELESTIAL_VISUAL_DISTANCE_M * 1.15;
+        const sampleDeltaSeconds = clamp(
+          JulianDate.secondsDifference(currentViewer.clock.currentTime, ephemerisSampleTime),
+          -CELESTIAL_ECEF_MAX_OFFSET_SECONDS,
+          CELESTIAL_ECEF_MAX_OFFSET_SECONDS,
+        );
 
         for (const [name, body] of Object.entries(sample.bodies)) {
-          const altitude = CesiumMath.toRadians(body.altitude_deg);
-          const azimuth = CesiumMath.toRadians(body.azimuth_deg);
-          const horizontal = Math.cos(altitude);
-          const directionEnu = new Cartesian3(
-            Math.sin(azimuth) * horizontal,
-            Math.cos(azimuth) * horizontal,
-            Math.sin(altitude),
-          );
-          const directionFixed = Matrix4.multiplyByPointAsVector(
-            enuToFixed,
-            directionEnu,
-            new Cartesian3(),
-          );
-          Cartesian3.normalize(directionFixed, directionFixed);
-          const distanceM = body.distance_km * 1000;
-          const radiusM = body.physical_radius_km * 1000;
+          const ecefKm = interpolateCelestialEcefKm(body.position_ecef_samples_km, sampleDeltaSeconds);
+          if (!ecefKm) throw new Error(`DE440 ${name}: missing five-point ECEF interpolation data.`);
+          const targetEcef = Cartesian3.multiplyByScalar(ecefKm, 1000, new Cartesian3());
+          const cameraToBody = Cartesian3.subtract(targetEcef, cameraPosition, new Cartesian3());
+          const cameraDistance = Cartesian3.magnitude(cameraToBody);
+          if (!Number.isFinite(cameraDistance) || cameraDistance <= 1) {
+            throw new Error(`DE440 ${name}: invalid ECEF distance.`);
+          }
+          Cartesian3.divideByScalar(cameraToBody, cameraDistance, cameraToBody);
           const position = Cartesian3.add(
-            observerPosition,
-            Cartesian3.multiplyByScalar(directionFixed, distanceM, new Cartesian3()),
+            cameraPosition,
+            Cartesian3.multiplyByScalar(cameraToBody, CELESTIAL_VISUAL_DISTANCE_M, new Cartesian3()),
             new Cartesian3(),
           );
           worldPositions[name] = position;
-          maximumDistanceM = Math.max(maximumDistanceM, distanceM + radiusM);
 
-          const entityId = `celestial-${name.toLowerCase()}`;
           const textureUrl = PLANET_TEXTURES[name];
           const fallbackColor = name === 'Sun' ? '#ffd16a'
             : name === 'Moon' ? '#b9bdc2'
@@ -2131,7 +2173,12 @@ export default function App() {
           const material = textureUrl
             ? new ImageMaterialProperty({ image: textureUrl, repeat: new Cartesian2(1, 1) })
             : new ColorMaterialProperty(Color.fromCssColorString(fallbackColor) ?? Color.WHITE);
-          const radii = new Cartesian3(radiusM, radiusM, radiusM);
+          const visualRadiusM = Math.max(
+            0.01,
+            Math.tan(CesiumMath.toRadians(body.angular_diameter_deg / 2)) * CELESTIAL_VISUAL_DISTANCE_M,
+          );
+          const radii = new Cartesian3(visualRadiusM, visualRadiusM, visualRadiusM);
+          const entityId = `celestial-${name.toLowerCase()}`;
           let entity = currentViewer.entities.getById(entityId);
           if (!entity) {
             entity = currentViewer.entities.add({
@@ -2147,42 +2194,40 @@ export default function App() {
               },
               label: {
                 text: name,
-                font: 'bold 12px sans-serif',
+                font: 'bold 14px sans-serif',
                 fillColor: Color.WHITE,
                 outlineColor: Color.BLACK,
-                outlineWidth: 3,
+                outlineWidth: 4,
                 style: LabelStyle.FILL_AND_OUTLINE,
-                pixelOffset: new Cartesian2(0, -18),
+                pixelOffset: new Cartesian2(0, -24),
                 disableDepthTestDistance: Number.POSITIVE_INFINITY,
+                showBackground: true,
+                backgroundColor: new Color(0.02, 0.04, 0.08, 0.82),
+                backgroundPadding: new Cartesian2(5, 3),
               },
             });
           } else {
-            if (entity.position instanceof ConstantPositionProperty) {
-              entity.position.setValue(position);
-            } else {
-              entity.position = new ConstantPositionProperty(position);
-            }
+            if (entity.position instanceof ConstantPositionProperty) entity.position.setValue(position);
+            else entity.position = new ConstantPositionProperty(position);
             entity.show = body.above_horizon;
+            if (entity.ellipsoid) entity.ellipsoid.radii = new ConstantProperty(radii);
           }
 
-          // CELESTIAL LABEL RESTORE PATCH: keep names visible after entity reuse.
-          // Cesium LabelGraphics fields are Property objects, not raw strings/numbers.
-          if (entity) {
-            const restoredLabel = entity.label ?? new LabelGraphics();
-            restoredLabel.text = new ConstantProperty(name);
-            restoredLabel.show = new ConstantProperty(true);
-            restoredLabel.font = new ConstantProperty('bold 14px sans-serif');
-            restoredLabel.fillColor = new ConstantProperty(Color.WHITE);
-            restoredLabel.outlineColor = new ConstantProperty(Color.BLACK);
-            restoredLabel.outlineWidth = new ConstantProperty(4);
-            restoredLabel.style = new ConstantProperty(LabelStyle.FILL_AND_OUTLINE);
-            restoredLabel.pixelOffset = new ConstantProperty(new Cartesian2(0, -24));
-            restoredLabel.disableDepthTestDistance = new ConstantProperty(Number.POSITIVE_INFINITY);
-            restoredLabel.showBackground = new ConstantProperty(true);
-            restoredLabel.backgroundColor = new ConstantProperty(new Color(0.02, 0.04, 0.08, 0.82));
-            restoredLabel.backgroundPadding = new ConstantProperty(new Cartesian2(5, 3));
-            entity.label = restoredLabel;
-          }
+          // Keep the planet labels visible even when an older entity is reused.
+          const restoredLabel = entity.label ?? new LabelGraphics();
+          restoredLabel.text = new ConstantProperty(name);
+          restoredLabel.show = new ConstantProperty(true);
+          restoredLabel.font = new ConstantProperty('bold 14px sans-serif');
+          restoredLabel.fillColor = new ConstantProperty(Color.WHITE);
+          restoredLabel.outlineColor = new ConstantProperty(Color.BLACK);
+          restoredLabel.outlineWidth = new ConstantProperty(4);
+          restoredLabel.style = new ConstantProperty(LabelStyle.FILL_AND_OUTLINE);
+          restoredLabel.pixelOffset = new ConstantProperty(new Cartesian2(0, -24));
+          restoredLabel.disableDepthTestDistance = new ConstantProperty(Number.POSITIVE_INFINITY);
+          restoredLabel.showBackground = new ConstantProperty(true);
+          restoredLabel.backgroundColor = new ConstantProperty(new Color(0.02, 0.04, 0.08, 0.82));
+          restoredLabel.backgroundPadding = new ConstantProperty(new Cartesian2(5, 3));
+          entity.label = restoredLabel;
         }
 
         // Saturn's ring billboard has real metre dimensions and the projected
@@ -2249,7 +2294,7 @@ export default function App() {
             );
           }
 
-          const ringWidthM = saturn.ring_outer_radius_km * 2000;
+          const ringWidthM = (saturn.ring_outer_radius_km * 2 / saturn.distance_km) * CELESTIAL_VISUAL_DISTANCE_M;
           const projectedRatio = clamp(saturn.ring_projected_ratio ?? 0, 0.001, 1);
           const ringHeightM = ringWidthM * projectedRatio;
           const ringId = 'celestial-saturn-rings';
@@ -2285,7 +2330,8 @@ export default function App() {
 
         const frustum = currentViewer.camera.frustum;
         if ('far' in frustum && typeof frustum.far === 'number') {
-          frustum.far = Math.max(frustum.far, maximumDistanceM * 1.08);
+          // Keep the depth range finite; the sky bodies are visual proxies near the camera.
+          frustum.far = Math.max(75_000_000, maximumDistanceM * 1.08);
         }
 
         const selectedTarget = opticsTargetRef.current;
@@ -2298,30 +2344,18 @@ export default function App() {
         }
         currentViewer.scene.requestRender();
         const clockRate = Math.abs(currentViewer.clock.multiplier);
-        // Target roughly 250 simulated seconds between DE440 samples.
-        // This caps the API load at 4 requests/s while the animation loop
-        // continuously evaluates the local quadratic ephemeris between samples.
-        scheduleNext(clockRate > 0 ? clamp(250_000 / clockRate, 250, 1500) : 1500);
+        // Maximum two DE440 requests per second; the frame loop interpolates local ECEF samples.
+        scheduleNext(clockRate > 0 ? clamp(500_000 / clockRate, 500, 2000) : 2000);
       } catch (requestError) {
         if (active) {
           console.warn('[DE440] Celestial position update failed:', requestError);
-          // Never leave stale bodies at a previous date or observer position.
-          celestialPositionsRef.current = {};
-          celestialSampleTimeRef.current = null;
-          const failedViewer = viewerRef.current;
-          if (failedViewer && !failedViewer.isDestroyed()) {
-            for (const bodyName of ['Sun', 'Moon', 'Mercury', 'Venus', 'Mars', 'Jupiter', 'Saturn', 'Uranus', 'Neptune']) {
-              const staleEntity = failedViewer.entities.getById(`celestial-${bodyName.toLowerCase()}`);
-              if (staleEntity) staleEntity.show = false;
-            }
-            const staleRings = failedViewer.entities.getById('celestial-saturn-rings');
-            if (staleRings) staleRings.show = false;
-          }
-          setOpticsBodyInfo(null);
+          // Keep the last valid ECEF sample visible during a transient request
+          // failure. It is bounded to the interpolation window and replaced as
+          // soon as the next successful DE440 sample arrives.
           if (opticsTargetRef.current !== 'Free (None)') {
             setOpticsError(`DE440 update failed: ${errorMessage(requestError)}`);
           }
-          scheduleNext(1500);
+          scheduleNext(2000);
         }
       }
     };
