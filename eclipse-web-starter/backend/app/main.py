@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import csv
 import os
+from functools import lru_cache
 from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
@@ -12,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from .engine import EngineNotReady, engine
+from .celestial import calculate_celestial_positions
 from .catalog import EclipseCatalog, get_catalog_directory
 from .city_visibility import CityVisibilityUnavailable, CityVisibilityService
 from .settings import get_settings
@@ -38,6 +41,20 @@ class PathRequest(BaseModel):
     hour: int = Field(default=12, ge=0, le=23)
     minute: int = Field(default=0, ge=0, le=59)
     second: float = Field(default=0.0, ge=0, lt=60)
+
+
+
+class CelestialPositionsRequest(BaseModel):
+    # JPL DE440 covers 1550 through 2650; reject dates outside its actual span.
+    year: int = Field(ge=1550, le=2650)
+    month: int = Field(ge=1, le=12)
+    day: int = Field(ge=1, le=31)
+    hour: int = Field(default=12, ge=0, le=23)
+    minute: int = Field(default=0, ge=0, le=59)
+    second: float = Field(default=0.0, ge=0, lt=60)
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    elevation_m: float = Field(default=0.0, ge=-500, le=100000)
 
 
 def resolve_original_server_path() -> Path:
@@ -146,8 +163,116 @@ def calculate_path(payload: PathRequest):
         raise HTTPException(status_code=422, detail=f"Path calculation failed: {exc}") from exc
 
 
+
+@app.post("/api/v1/celestial/positions")
+def celestial_positions(payload: CelestialPositionsRequest):
+    if not engine.ready:
+        raise HTTPException(
+            status_code=503,
+            detail=getattr(app.state, "startup_error", "Astronomy engine not initialized"),
+        )
+    try:
+        # The eclipse engine already serializes all access to its Skyfield kernel.
+        with engine._lock:
+            module = engine._get_module()
+            return calculate_celestial_positions(
+                module,
+                year=payload.year,
+                month=payload.month,
+                day=payload.day,
+                hour=payload.hour,
+                minute=payload.minute,
+                second=payload.second,
+                latitude=payload.latitude,
+                longitude=payload.longitude,
+                elevation_m=payload.elevation_m,
+                ephemeris_name=engine.ephemeris_name,
+            )
+    except EngineNotReady as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"Celestial position calculation failed: {exc}") from exc
+
+
 # The historical catalogues and CountryPoints.csv are read server-side;
 # the multi-thousand-row location dataset is never bundled into the browser.
+
+
+
+
+@lru_cache(maxsize=1)
+def _load_location_search_index(csv_path: str) -> tuple[dict[str, object], ...]:
+    """Load the complete CountryPoints city dataset once for location autocomplete."""
+    rows: list[dict[str, object]] = []
+    with Path(csv_path).open("r", encoding="utf-8-sig", newline="") as source:
+        reader = csv.DictReader(source)
+        for row in reader:
+            try:
+                city = (row.get("City") or "").strip()
+                country = (row.get("Country") or "").strip()
+                latitude = float(row.get("Latitude", ""))
+                longitude = float(row.get("Longitude", ""))
+                altitude_m = float(row.get("Elevation_m") or 0.0)
+                if not city or not country:
+                    continue
+                if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
+                    continue
+                rows.append({
+                    "city": city,
+                    "country": country,
+                    "latitude": latitude,
+                    "longitude": longitude,
+                    "altitude_m": altitude_m,
+                })
+            except (TypeError, ValueError, OverflowError):
+                continue
+    return tuple(rows)
+
+
+@app.get("/api/v1/location/search")
+def search_location_cities(
+    q: str = Query(min_length=2, max_length=100),
+    limit: int = Query(default=12, ge=1, le=30),
+):
+    """Search all entries in CountryPoints.csv, independently of eclipse visibility."""
+    csv_path = catalog.paths.countries
+    if not csv_path.is_file():
+        raise HTTPException(status_code=503, detail=f"CountryPoints.csv was not found: {csv_path}")
+    try:
+        rows = _load_location_search_index(str(csv_path.resolve()))
+    except (OSError, csv.Error) as exc:
+        raise HTTPException(status_code=503, detail=f"Could not load the city database: {exc}") from exc
+
+    needle = q.strip().casefold()
+    if len(needle) < 2:
+        return {"query": q, "total": 0, "results": []}
+
+    matches: list[tuple[int, str, str, dict[str, object]]] = []
+    for row in rows:
+        city = str(row["city"])
+        country = str(row["country"])
+        city_key = city.casefold()
+        country_key = country.casefold()
+        if needle not in city_key and needle not in country_key:
+            continue
+        if city_key == needle:
+            rank = 0
+        elif city_key.startswith(needle):
+            rank = 1
+        elif country_key.startswith(needle):
+            rank = 2
+        elif needle in city_key:
+            rank = 3
+        else:
+            rank = 4
+        matches.append((rank, city_key, country_key, row))
+
+    matches.sort(key=lambda item: (item[0], item[1], item[2]))
+    return {
+        "query": q,
+        "total": len(matches),
+        "results": [item[3] for item in matches[:limit]],
+    }
 
 
 @app.get("/api/v1/eclipse/catalog")

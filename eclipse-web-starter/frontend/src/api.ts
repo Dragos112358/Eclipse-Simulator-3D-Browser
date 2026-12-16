@@ -46,3 +46,88 @@ async function postJson<T>(path: string, payload: unknown): Promise<T> {
 export const calculateLocal = (payload: EclipsePayload) => postJson<EclipseResult>('/api/v1/eclipse/local', payload);
 export const calculatePath = (payload: Pick<EclipsePayload, 'date' | 'hour' | 'minute' | 'second'>) =>
   postJson<FeatureCollection>('/api/v1/eclipse/path', payload);
+
+export type LocationSearchResult = {
+  city: string;
+  country: string;
+  latitude: number;
+  longitude: number;
+  altitude_m: number;
+};
+
+export type LocationSearchResponse = {
+  query: string;
+  total: number;
+  results: LocationSearchResult[];
+};
+
+export async function searchLocationCities(query: string, signal?: AbortSignal): Promise<LocationSearchResponse> {
+  const params = new URLSearchParams({ q: query, limit: '12' });
+  const response = await fetch(`${API_BASE}/api/v1/location/search?${params.toString()}`, { signal });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.detail || `City search failed (${response.status})`);
+  return body as LocationSearchResponse;
+}
+export type CelestialPositionsRequest = {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+  latitude: number;
+  longitude: number;
+  elevation_m: number;
+};
+
+export type CelestialBodyPosition = {
+  name: string;
+  position_reference: 'body_center' | 'planetary_system_barycenter';
+  altitude_deg: number;
+  azimuth_deg: number;
+  distance_km: number;
+  distance_au: number;
+  physical_radius_km: number;
+  angular_diameter_deg: number;
+  angular_diameter_arcsec: number;
+  right_ascension_deg: number;
+  declination_deg: number;
+  direction_enu: [number, number, number];
+  direction_rate_enu_per_s: [number, number, number];
+  direction_acceleration_enu_per_s2: [number, number, number];
+  altitude_rate_deg_per_s: number;
+  altitude_acceleration_deg_per_s2: number;
+  azimuth_rate_deg_per_s: number;
+  distance_rate_km_per_s: number;
+  distance_acceleration_km_per_s2: number;
+  angular_diameter_rate_arcsec_per_s: number;
+  above_horizon: boolean;
+  ring_outer_radius_km?: number;
+  ring_projected_ratio?: number;
+  ring_position_angle_deg?: number;
+  saturn_pole_altitude_deg?: number;
+  saturn_pole_azimuth_deg?: number;
+};
+
+export type CelestialPositionsResponse = {
+  ephemeris: string;
+  rate_interval_seconds: number;
+  simulation_time: {
+    year: number;
+    month: number;
+    day: number;
+    hour: number;
+    minute: number;
+    second: number;
+  };
+  observer: {
+    latitude: number;
+    longitude: number;
+    elevation_m: number;
+    horizon_dip_deg: number;
+  };
+  bodies: Record<string, CelestialBodyPosition>;
+};
+
+export const calculateCelestialPositions = (payload: CelestialPositionsRequest) =>
+  postJson<CelestialPositionsResponse>('/api/v1/celestial/positions', payload);

@@ -7,6 +7,8 @@ import {
   Credit,
   ClockRange,
   Color,
+  ColorMaterialProperty,
+  ImageMaterialProperty,
   ConstantPositionProperty,
   ConstantProperty,
   Ellipsoid,
@@ -31,11 +33,12 @@ import {
   WebMercatorTilingScheme,
   type ImageryLayer,
 } from 'cesium';
-import { calculateLocal, calculatePath, type EclipseResult } from './api';
+import { calculateCelestialPositions, calculateLocal, calculatePath, type CelestialBodyPosition, type EclipseResult } from './api';
 import { EclipseCatalog } from './components/eclipse-catalog/EclipseCatalog';
 import { LocationPlacement } from './components/location-placement/LocationPlacement';
 import type { EclipseCatalogEvent, EclipseCityRow } from './components/eclipse-catalog/types';
 import './simulator-menus.css';
+import { PLANET_TEXTURES, SATURN_RINGS_TEXTURE } from './celestial-textures';
 
 type CameraMode = 'ground' | 'overhead';
 type DroneState = {
@@ -451,6 +454,9 @@ export default function App() {
   const opticsSavedPoseRef = useRef<{ position: Cartesian3; direction: Cartesian3; up: Cartesian3 } | null>(null);
   const opticsTargetRef = useRef('Free (None)');
   const opticsFovRef = useRef(90);
+  const celestialPositionsRef = useRef<Record<string, CelestialBodyPosition>>({});
+  const celestialSampleTimeRef = useRef<JulianDate | null>(null);
+  const celestialHorizonDipRef = useRef(0);
 
   const [date, setDate] = useState(INITIAL_DATE);
   const [latitude, setLatitude] = useState(String(INITIAL_LATITUDE));
@@ -490,6 +496,7 @@ export default function App() {
   const [opticsAspectMode, setOpticsAspectMode] = useState<'width' | 'height'>('width');
   const [opticsMessage, setOpticsMessage] = useState('');
   const [opticsError, setOpticsError] = useState('');
+  const [opticsBodyInfo, setOpticsBodyInfo] = useState<CelestialBodyPosition | null>(null);
   const [localCircumstancesOpen, setLocalCircumstancesOpen] = useState(false);
   const [localCircumstancesLoading, setLocalCircumstancesLoading] = useState(false);
   const [localCircumstancesError, setLocalCircumstancesError] = useState('');
@@ -693,7 +700,7 @@ export default function App() {
   const setOpticsFovValue = useCallback((value: number) => {
     const viewer = viewerRef.current;
     if (!viewer || viewer.isDestroyed() || !Number.isFinite(value)) return;
-    const safeFov = clamp(value, 0.001, 135);
+    const safeFov = clamp(value, 0.00001, 135);
     const frustum = viewer.camera.frustum;
     if (!('fov' in frustum) || typeof frustum.fov !== 'number') {
       setOpticsError('The active Cesium camera frustum does not support perspective FOV controls.');
@@ -736,6 +743,8 @@ export default function App() {
     const pose = opticsSavedPoseRef.current;
     opticsModeRef.current = false;
     opticsTargetRef.current = 'Free (None)';
+    setOpticsTarget('Free (None)');
+    setOpticsBodyInfo(null);
     if (pose) {
       viewer.camera.setView({
         destination: Cartesian3.clone(pose.position),
@@ -765,8 +774,9 @@ export default function App() {
     setOpticsTarget(target);
     setOpticsError('');
     if (target === 'Free (None)') {
+      setOpticsBodyInfo(null);
       restoreOpticsCamera();
-      setOpticsMessage('Free view selected. Live planetary tracking is not connected in this web build yet.');
+      setOpticsMessage('Free view selected. Celestial bodies remain placed from DE440.');
       return;
     }
     const viewer = viewerRef.current;
@@ -778,7 +788,11 @@ export default function App() {
       if (!saveOpticsCamera()) return;
       opticsModeRef.current = true;
     }
-    setOpticsMessage(`${target} selected. Optical FOV is active; accurate live tracking needs a planetary ephemeris source.`);
+    const body = celestialPositionsRef.current[target];
+    setOpticsBodyInfo(body ?? null);
+    setOpticsMessage(body
+      ? `Tracking ${target} with the live DE440 apparent position.`
+      : `Tracking ${target}: waiting for the first DE440 position sample…`);
     viewer.scene.requestRender();
   }, [restoreOpticsCamera, saveOpticsCamera]);
 
@@ -788,10 +802,31 @@ export default function App() {
       setOpticsError('Select the Sun, Moon or a planet before using Fit.');
       return;
     }
+    const body = celestialPositionsRef.current[target];
+    const viewer = viewerRef.current;
+    if (!body || !viewer || viewer.isDestroyed()) {
+      setOpticsError(`No DE440 distance is available for ${target} yet. Wait for the ephemeris update.`);
+      return;
+    }
+    if (!(body.angular_diameter_deg > 0) || !Number.isFinite(body.angular_diameter_deg)) {
+      setOpticsError(`DE440 returned an invalid angular diameter for ${target}.`);
+      return;
+    }
     setOpticsError('');
     setOpticsAspectMode(fit);
-    setOpticsMessage(`Target ${target} is selected. Fit ${fit === 'width' ? 'Width' : 'Height'} needs its current real distance. This web build has no ephemeris source yet, so no synthetic FOV was applied.`);
-  }, []);
+    const aspect = Math.max(0.01, viewer.canvas.clientWidth / Math.max(1, viewer.canvas.clientHeight));
+    // Keep a 15% breathing margin while matching the real apparent angular diameter.
+    const desiredDiameter = CesiumMath.toRadians(body.angular_diameter_deg * 1.15);
+    const halfTangent = Math.tan(desiredDiameter / 2);
+    // Cesium PerspectiveFrustum.fov is horizontal in landscape and vertical in portrait.
+    const fovRadians = fit === 'width'
+      ? (aspect >= 1 ? 2 * Math.atan(halfTangent) : 2 * Math.atan(halfTangent / aspect))
+      : (aspect >= 1 ? 2 * Math.atan(halfTangent * aspect) : 2 * Math.atan(halfTangent));
+    setOpticsFovValue(CesiumMath.toDegrees(fovRadians));
+    setOpticsMessage(
+      `${target} fitted to ${fit === 'width' ? 'width' : 'height'} using its DE440 topocentric angular diameter (${body.angular_diameter_arcsec.toFixed(3)} arcsec).`,
+    );
+  }, [setOpticsFovValue]);
 
   const resetOptics = useCallback(() => {
     setOpticsError('');
@@ -814,7 +849,7 @@ export default function App() {
     }
     setOpticsOpen(true);
     setOpticsError('');
-    setOpticsMessage('Choose a target and adjust optical FOV. Fit controls activate once ephemeris distances are connected.');
+    setOpticsMessage('Live topocentric tracking · DE440 ephemerides · true physical radii and distances.');
     setActiveMainMenuEntry('optics');
     setMainMenuOpen(false);
     const currentFrustum = viewer.camera.frustum;
@@ -829,6 +864,10 @@ export default function App() {
   const selectMainMenuEntry = useCallback((entry: MainMenuEntry) => {
     setActiveMainMenuEntry(entry.id);
     setMainMenuOpen(false);
+    if (entry.id !== 'optics' && opticsModeRef.current) {
+      setOpticsOpen(false);
+      restoreOpticsCamera();
+    }
     if (entry.id === 'catalog') {
       setLocalCircumstancesOpen(false);
       setTimeControlOpen(false);
@@ -851,7 +890,7 @@ export default function App() {
       return;
     }
     setMapNotice(`${entry.label} is listed in the original simulator menu. Its dedicated web controls have not been ported yet.`);
-  }, [openTimeControl, openOptics]);
+  }, [openTimeControl, openOptics, restoreOpticsCamera]);
 
   const refreshLocalCircumstances = useCallback(async () => {
     setLocalCircumstancesLoading(true);
@@ -1655,6 +1694,58 @@ export default function App() {
             Ellipsoid.WGS84,
             new Matrix4(),
           );
+          const celestialDeltaSeconds = celestialSampleTimeRef.current
+            ? clamp(JulianDate.secondsDifference(current.clock.currentTime, celestialSampleTimeRef.current), -3600, 3600)
+            : 0;
+          if (celestialSampleTimeRef.current) {
+            for (const [bodyName, body] of Object.entries(celestialPositionsRef.current)) {
+              const altitudeDegrees = body.altitude_deg + (body.altitude_rate_deg_per_s ?? 0) * celestialDeltaSeconds + 0.5 * (body.altitude_acceleration_deg_per_s2 ?? 0) * celestialDeltaSeconds * celestialDeltaSeconds;
+              const directionEnu = new Cartesian3(
+                body.direction_enu[0] + body.direction_rate_enu_per_s[0] * celestialDeltaSeconds + 0.5 * body.direction_acceleration_enu_per_s2[0] * celestialDeltaSeconds * celestialDeltaSeconds,
+                body.direction_enu[1] + body.direction_rate_enu_per_s[1] * celestialDeltaSeconds,
+                body.direction_enu[2] + body.direction_rate_enu_per_s[2] * celestialDeltaSeconds,
+              );
+              Cartesian3.normalize(directionEnu, directionEnu);
+              const directionFixed = Matrix4.multiplyByPointAsVector(
+                droneEnuFrame,
+                directionEnu,
+                new Cartesian3(),
+              );
+              Cartesian3.normalize(directionFixed, directionFixed);
+              const distanceKm = Math.max(
+                1,
+                body.distance_km + (body.distance_rate_km_per_s ?? 0) * celestialDeltaSeconds + 0.5 * (body.distance_acceleration_km_per_s2 ?? 0) * celestialDeltaSeconds * celestialDeltaSeconds,
+              );
+              const bodyPosition = Cartesian3.add(
+                dronePosition,
+                Cartesian3.multiplyByScalar(directionFixed, distanceKm * 1000, new Cartesian3()),
+                new Cartesian3(),
+              );
+              const bodyEntity = current.entities.getById(`celestial-${bodyName.toLowerCase()}`);
+              if (bodyEntity) {
+                if (bodyEntity.position instanceof ConstantPositionProperty) {
+                  bodyEntity.position.setValue(bodyPosition);
+                } else {
+                  bodyEntity.position = new ConstantPositionProperty(bodyPosition);
+                }
+                const angularRadiusDegrees = CesiumMath.toDegrees(
+                  Math.asin(clamp(body.physical_radius_km / distanceKm, 0, 1)),
+                );
+                bodyEntity.show = altitudeDegrees + angularRadiusDegrees >= -celestialHorizonDipRef.current;
+              }
+              if (bodyName === 'Saturn') {
+                const rings = current.entities.getById('celestial-saturn-rings');
+                if (rings) {
+                  if (rings.position instanceof ConstantPositionProperty) {
+                    rings.position.setValue(bodyPosition);
+                  } else {
+                    rings.position = new ConstantPositionProperty(bodyPosition);
+                  }
+                  rings.show = bodyEntity?.show ?? false;
+                }
+              }
+            }
+          }
           if (!cameraAnchorTransformRef.current || !cameraAnchorInverseRef.current) {
             const anchorTransform = Matrix4.clone(droneEnuFrame, new Matrix4());
             cameraAnchorTransformRef.current = anchorTransform;
@@ -1683,9 +1774,54 @@ export default function App() {
           let directionEnu: Cartesian3;
           let upEnu: Cartesian3;
 
-          if (cameraModeRef.current === 'ground') {
+          const trackedBody = opticsModeRef.current
+            ? celestialPositionsRef.current[opticsTargetRef.current]
+            : undefined;
+          if (trackedBody) {
+            // Keep the camera just above the observer and continuously align it
+            // with the current DE440 topocentric altitude/azimuth of the selected body.
+            cameraOffsetEnu = new Cartesian3(0, 0, 2.5);
+            directionEnu = new Cartesian3(
+              trackedBody.direction_enu[0] + trackedBody.direction_rate_enu_per_s[0] * celestialDeltaSeconds + 0.5 * trackedBody.direction_acceleration_enu_per_s2[0] * celestialDeltaSeconds * celestialDeltaSeconds,
+              trackedBody.direction_enu[1] + trackedBody.direction_rate_enu_per_s[1] * celestialDeltaSeconds + 0.5 * trackedBody.direction_acceleration_enu_per_s2[1] * celestialDeltaSeconds * celestialDeltaSeconds,
+              trackedBody.direction_enu[2] + trackedBody.direction_rate_enu_per_s[2] * celestialDeltaSeconds + 0.5 * trackedBody.direction_acceleration_enu_per_s2[2] * celestialDeltaSeconds * celestialDeltaSeconds,
+            );
+            Cartesian3.normalize(directionEnu, directionEnu);
+            // Preserve camera roll continuously as the target crosses zenith.
+            // Project the previous camera-up vector into the new view plane.
+            const anchorToDroneEnu = Matrix4.inverseTransformation(droneEnuToAnchor, new Matrix4());
+            const previousUpEnu = Matrix4.multiplyByPointAsVector(
+              anchorToDroneEnu,
+              current.camera.up,
+              new Cartesian3(),
+            );
+            upEnu = Cartesian3.subtract(
+              previousUpEnu,
+              Cartesian3.multiplyByScalar(
+                directionEnu,
+                Cartesian3.dot(previousUpEnu, directionEnu),
+                new Cartesian3(),
+              ),
+              new Cartesian3(),
+            );
+            if (Cartesian3.magnitudeSquared(upEnu) < 1e-10) {
+              const fallbackUp = new Cartesian3(0, 0, 1);
+              upEnu = Cartesian3.subtract(
+                fallbackUp,
+                Cartesian3.multiplyByScalar(
+                  directionEnu,
+                  Cartesian3.dot(fallbackUp, directionEnu),
+                  new Cartesian3(),
+                ),
+                new Cartesian3(),
+              );
+              if (Cartesian3.magnitudeSquared(upEnu) < 1e-10) {
+                upEnu = new Cartesian3(0, 1, 0);
+              }
+            }
+            Cartesian3.normalize(upEnu, upEnu);
+          } else if (cameraModeRef.current === 'ground') {
             const distance = groundCameraDistanceRef.current;
-            // Chase offset is defined in the drone's current local tangent basis.
             cameraOffsetEnu = new Cartesian3(
               -Math.sin(state.heading) * distance,
               -Math.cos(state.heading) * distance,
@@ -1714,7 +1850,6 @@ export default function App() {
             directionEnu = new Cartesian3(0, 0, -1);
             upEnu = new Cartesian3(0, 1, 0);
           }
-
           // Convert the moving drone and its local camera axes into the fixed
           // launch frame. Only pose values change; camera.transform stays stable.
           const cameraOffsetInAnchor = Matrix4.multiplyByPointAsVector(
@@ -1882,6 +2017,265 @@ export default function App() {
   useEffect(() => {
     setCloudImageryDateRef.current?.(date);
   }, [date]);
+
+  useEffect(() => {
+    if (!globeReady) return undefined;
+    let active = true;
+    let timerId = 0;
+
+    const scheduleNext = (delayMs: number) => {
+      if (active) timerId = window.setTimeout(() => { void refreshPositions(); }, delayMs);
+    };
+
+    const refreshPositions = async () => {
+      if (!active) return;
+      const currentViewer = viewerRef.current;
+      const observer = droneStateRef.current;
+      if (!currentViewer || currentViewer.isDestroyed() || !observer) {
+        scheduleNext(500);
+        return;
+      }
+
+      const ephemerisSampleTime = JulianDate.clone(currentViewer.clock.currentTime);
+      const instant = JulianDate.toDate(ephemerisSampleTime);
+      try {
+        const sample = await calculateCelestialPositions({
+          year: instant.getUTCFullYear(),
+          month: instant.getUTCMonth() + 1,
+          day: instant.getUTCDate(),
+          hour: instant.getUTCHours(),
+          minute: instant.getUTCMinutes(),
+          second: instant.getUTCSeconds() + instant.getUTCMilliseconds() / 1000,
+          latitude: observer.latitude,
+          longitude: observer.longitude,
+          elevation_m: observer.altitude,
+        });
+        if (!active || viewerRef.current !== currentViewer || currentViewer.isDestroyed()) return;
+
+        celestialPositionsRef.current = sample.bodies;
+        celestialSampleTimeRef.current = ephemerisSampleTime;
+        celestialHorizonDipRef.current = sample.observer.horizon_dip_deg;
+        const observerPosition = Cartesian3.fromDegrees(
+          observer.longitude,
+          observer.latitude,
+          observer.altitude,
+        );
+        const enuToFixed = Transforms.eastNorthUpToFixedFrame(
+          observerPosition,
+          Ellipsoid.WGS84,
+          new Matrix4(),
+        );
+        const worldPositions: Record<string, Cartesian3> = {};
+        let maximumDistanceM = 0;
+
+        for (const [name, body] of Object.entries(sample.bodies)) {
+          const altitude = CesiumMath.toRadians(body.altitude_deg);
+          const azimuth = CesiumMath.toRadians(body.azimuth_deg);
+          const horizontal = Math.cos(altitude);
+          const directionEnu = new Cartesian3(
+            Math.sin(azimuth) * horizontal,
+            Math.cos(azimuth) * horizontal,
+            Math.sin(altitude),
+          );
+          const directionFixed = Matrix4.multiplyByPointAsVector(
+            enuToFixed,
+            directionEnu,
+            new Cartesian3(),
+          );
+          Cartesian3.normalize(directionFixed, directionFixed);
+          const distanceM = body.distance_km * 1000;
+          const radiusM = body.physical_radius_km * 1000;
+          const position = Cartesian3.add(
+            observerPosition,
+            Cartesian3.multiplyByScalar(directionFixed, distanceM, new Cartesian3()),
+            new Cartesian3(),
+          );
+          worldPositions[name] = position;
+          maximumDistanceM = Math.max(maximumDistanceM, distanceM + radiusM);
+
+          const entityId = `celestial-${name.toLowerCase()}`;
+          const textureUrl = PLANET_TEXTURES[name];
+          const fallbackColor = name === 'Sun' ? '#ffd16a'
+            : name === 'Moon' ? '#b9bdc2'
+              : name === 'Saturn' ? '#d2bd8e'
+                : '#c6ccd4';
+          const material = textureUrl
+            ? new ImageMaterialProperty({ image: textureUrl, repeat: new Cartesian2(1, 1) })
+            : new ColorMaterialProperty(Color.fromCssColorString(fallbackColor) ?? Color.WHITE);
+          const radii = new Cartesian3(radiusM, radiusM, radiusM);
+          let entity = currentViewer.entities.getById(entityId);
+          if (!entity) {
+            entity = currentViewer.entities.add({
+              id: entityId,
+              name: `DE440 ${name}`,
+              position,
+              show: body.above_horizon,
+              ellipsoid: {
+                radii,
+                material,
+                fill: true,
+                outline: false,
+              },
+              label: {
+                text: name,
+                font: 'bold 12px sans-serif',
+                fillColor: Color.WHITE,
+                outlineColor: Color.BLACK,
+                outlineWidth: 3,
+                style: LabelStyle.FILL_AND_OUTLINE,
+                pixelOffset: new Cartesian2(0, -18),
+                disableDepthTestDistance: Number.POSITIVE_INFINITY,
+              },
+            });
+          } else {
+            if (entity.position instanceof ConstantPositionProperty) {
+              entity.position.setValue(position);
+            } else {
+              entity.position = new ConstantPositionProperty(position);
+            }
+            entity.show = body.above_horizon;
+          }
+        }
+
+        // Saturn's ring billboard has real metre dimensions and the projected
+        // opening angle from the ephemeris-derived pole direction.
+        const saturn = sample.bodies.Saturn;
+        const saturnPosition = worldPositions.Saturn;
+        if (saturn && saturnPosition && saturn.ring_outer_radius_km) {
+          const poleAltitude = CesiumMath.toRadians(saturn.saturn_pole_altitude_deg ?? 0);
+          const poleAzimuth = CesiumMath.toRadians(saturn.saturn_pole_azimuth_deg ?? 0);
+          const enuVector = (alt: number, az: number) => new Cartesian3(
+            Math.sin(az) * Math.cos(alt),
+            Math.cos(az) * Math.cos(alt),
+            Math.sin(alt),
+          );
+          const line = new Cartesian3(
+            saturn.direction_enu[0],
+            saturn.direction_enu[1],
+            saturn.direction_enu[2],
+          );
+          const pole = enuVector(poleAltitude, poleAzimuth);
+          const poleDot = Cartesian3.dot(line, pole);
+          const projectedPole = Cartesian3.subtract(
+            pole,
+            Cartesian3.multiplyByScalar(line, poleDot, new Cartesian3()),
+            new Cartesian3(),
+          );
+          const projectedPoleMagnitude = Cartesian3.magnitudeSquared(projectedPole);
+          let majorEnu: Cartesian3;
+          if (projectedPoleMagnitude > 1e-12) {
+            Cartesian3.normalize(projectedPole, projectedPole);
+            majorEnu = Cartesian3.cross(line, projectedPole, new Cartesian3());
+          } else {
+            // If we see Saturn almost pole-on, its projected rings are circular;
+            // choose an arbitrary stable in-plane axis because the rotation is moot.
+            const referenceAxis = Math.abs(line.z) < 0.9 ? Cartesian3.UNIT_Z : Cartesian3.UNIT_Y;
+            const fallbackProjected = Cartesian3.subtract(
+              referenceAxis,
+              Cartesian3.multiplyByScalar(
+                line,
+                Cartesian3.dot(referenceAxis, line),
+                new Cartesian3(),
+              ),
+              new Cartesian3(),
+            );
+            majorEnu = Cartesian3.cross(line, fallbackProjected, new Cartesian3());
+          }
+          Cartesian3.normalize(majorEnu, majorEnu);
+          const majorFixed = Matrix4.multiplyByPointAsVector(
+            enuToFixed,
+            majorEnu,
+            new Cartesian3(),
+          );
+          let ringRotation = CesiumMath.toRadians(saturn.ring_position_angle_deg ?? 0);
+          const anchorInverse = cameraAnchorInverseRef.current;
+          if (anchorInverse) {
+            const majorAnchor = Matrix4.multiplyByPointAsVector(
+              anchorInverse,
+              majorFixed,
+              new Cartesian3(),
+            );
+            ringRotation = Math.atan2(
+              Cartesian3.dot(majorAnchor, currentViewer.camera.up),
+              Cartesian3.dot(majorAnchor, currentViewer.camera.right),
+            );
+          }
+
+          const ringWidthM = saturn.ring_outer_radius_km * 2000;
+          const projectedRatio = clamp(saturn.ring_projected_ratio ?? 0, 0.001, 1);
+          const ringHeightM = ringWidthM * projectedRatio;
+          const ringId = 'celestial-saturn-rings';
+          let ringEntity = currentViewer.entities.getById(ringId);
+          if (!ringEntity) {
+            ringEntity = currentViewer.entities.add({
+              id: ringId,
+              name: 'Saturn rings · DE440 orientation',
+              position: saturnPosition,
+              show: saturn.above_horizon,
+              billboard: {
+                image: SATURN_RINGS_TEXTURE,
+                width: ringWidthM,
+                height: ringHeightM,
+                sizeInMeters: true,
+                rotation: ringRotation,
+              },
+            });
+          } else {
+            if (ringEntity.position instanceof ConstantPositionProperty) {
+              ringEntity.position.setValue(saturnPosition);
+            } else {
+              ringEntity.position = new ConstantPositionProperty(saturnPosition);
+            }
+            ringEntity.show = saturn.above_horizon;
+            if (ringEntity.billboard) {
+              ringEntity.billboard.width = new ConstantProperty(ringWidthM);
+              ringEntity.billboard.height = new ConstantProperty(ringHeightM);
+              ringEntity.billboard.rotation = new ConstantProperty(ringRotation);
+            }
+          }
+        }
+
+        const frustum = currentViewer.camera.frustum;
+        if ('far' in frustum && typeof frustum.far === 'number') {
+          frustum.far = Math.max(frustum.far, maximumDistanceM * 1.08);
+        }
+
+        const selectedTarget = opticsTargetRef.current;
+        setOpticsBodyInfo(selectedTarget === 'Free (None)' ? null : sample.bodies[selectedTarget] ?? null);
+        currentViewer.scene.requestRender();
+        const clockRate = Math.abs(currentViewer.clock.multiplier);
+        scheduleNext(clockRate > 0 ? clamp(30_000 / clockRate, 50, 500) : 500);
+      } catch (requestError) {
+        if (active) {
+          console.warn('[DE440] Celestial position update failed:', requestError);
+          // Never leave stale bodies at a previous date or observer position.
+          celestialPositionsRef.current = {};
+          celestialSampleTimeRef.current = null;
+          const failedViewer = viewerRef.current;
+          if (failedViewer && !failedViewer.isDestroyed()) {
+            for (const bodyName of ['Sun', 'Moon', 'Mercury', 'Venus', 'Mars', 'Jupiter', 'Saturn', 'Uranus', 'Neptune']) {
+              const staleEntity = failedViewer.entities.getById(`celestial-${bodyName.toLowerCase()}`);
+              if (staleEntity) staleEntity.show = false;
+            }
+            const staleRings = failedViewer.entities.getById('celestial-saturn-rings');
+            if (staleRings) staleRings.show = false;
+          }
+          setOpticsBodyInfo(null);
+          if (opticsTargetRef.current !== 'Free (None)') {
+            setOpticsError(`DE440 update failed: ${errorMessage(requestError)}`);
+          }
+          scheduleNext(1500);
+        }
+      }
+    };
+
+    void refreshPositions();
+    return () => {
+      active = false;
+      if (timerId) window.clearTimeout(timerId);
+    };
+  }, [globeReady]);
+
 
   const runEclipseCalculation = async () => {
     const requestId = ++requestIdRef.current;
@@ -2405,13 +2799,26 @@ export default function App() {
                 <option value="Uranus">Uranus</option>
                 <option value="Neptune">Neptune</option>
               </select>
-              <p className="optics-hint">Only the Sun, Moon and the eight planets are selectable.</p>
+              <p className="optics-hint">Sun, Moon and planets are positioned from the DE440 apparent ephemeris. Spheres use their physical radii and observer-relative distances.</p>
+              {opticsBodyInfo && opticsBodyInfo.name === opticsTarget && (
+                <p className="optics-hint">
+                  {opticsBodyInfo.above_horizon ? 'ABOVE HORIZON' : 'BELOW HORIZON'} · DISTANCE {opticsBodyInfo.distance_km >= 1e9
+                    ? `${(opticsBodyInfo.distance_km / 1e9).toFixed(3)} billion km`
+                    : opticsBodyInfo.distance_km >= 1e6
+                      ? `${(opticsBodyInfo.distance_km / 1e6).toFixed(3)} million km`
+                      : `${Math.round(opticsBodyInfo.distance_km).toLocaleString()} km`}
+                  {opticsBodyInfo.position_reference === 'planetary_system_barycenter' ? ' · DE440 SYSTEM BARYCENTRE' : ' · BODY CENTRE'}
+                  · DIAMETER {opticsBodyInfo.angular_diameter_arcsec >= 3600
+                    ? `${opticsBodyInfo.angular_diameter_deg.toFixed(4)}°`
+                    : `${opticsBodyInfo.angular_diameter_arcsec.toFixed(3)} arcsec`}
+                </p>
+              )}
             </section>
             <section className="optics-card">
               <div className="optics-section-title"><span>02</span> OPTICAL ZOOM · FOV</div>
-              <div className="optics-fov-heading"><span>HORIZONTAL FIELD OF VIEW</span><strong>{opticsFov.toFixed(5)}°</strong></div>
-              <input className="optics-fov-slider" aria-label="Optical field of view" type="range" min="0.001" max="135" step="0.001" value={opticsFov} onChange={(e) => setOpticsFovValue(Number(e.target.value))}/>
-              <div className="optics-fov-entry"><label htmlFor="optics-fov-number">FOV (DEGREES)</label><input id="optics-fov-number" type="number" min="0.001" max="135" step="0.001" value={opticsFov} onChange={(e) => setOpticsFovValue(Number(e.target.value))}/></div>
+              <div className="optics-fov-heading"><span>CAMERA FIELD OF VIEW</span><strong>{opticsFov.toFixed(5)}°</strong></div>
+              <input className="optics-fov-slider" aria-label="Optical field of view" type="range" min="0.00001" max="135" step="0.00001" value={opticsFov} onChange={(e) => setOpticsFovValue(Number(e.target.value))}/>
+              <div className="optics-fov-entry"><label htmlFor="optics-fov-number">FOV (DEGREES)</label><input id="optics-fov-number" type="number" min="0.00001" max="135" step="0.00001" value={opticsFov} onChange={(e) => setOpticsFovValue(Number(e.target.value))}/></div>
               <div className="optics-zoom-buttons">
                 <button type="button" onClick={() => setOpticsZoom(-1)}><span>＋</span> ZOOM IN</button>
                 <button type="button" onClick={() => setOpticsZoom(1)}><span>－</span> ZOOM OUT</button>
@@ -2426,7 +2833,7 @@ export default function App() {
             {opticsMessage && <div className="optics-message" role="status">{opticsMessage}</div>}
             {opticsError && <div className="optics-error" role="alert">{opticsError}</div>}
           </div>
-          <footer className="optics-footer"><span>CESIUM CAMERA · PERSPECTIVE FRUSTUM</span><button type="button" onClick={closeOptics}>CLOSE</button></footer>
+          <footer className="optics-footer"><span>SKYFIELD · DE440 · TRUE DISTANCE / RADIUS</span><button type="button" onClick={closeOptics}>CLOSE</button></footer>
         </aside>
       )}
 
