@@ -717,7 +717,6 @@ const MAIN_MENU_ENTRIES: MainMenuEntry[] = [
   { id: 'map', label: '2D Eclipse Path Map', icon: '▱' },
   { id: 'help', label: 'Help / Search', icon: '?' },
   { id: 'bookmarks', label: 'Locations / Bookmarks', icon: '☆' },
-  { id: 'exit', label: 'Exit Application', icon: '↪' },
 ];
 
 type LocalCircumstanceRow = {
@@ -1012,6 +1011,9 @@ export default function App() {
   const videoExportStopRef = useRef<((completedNaturally?: boolean) => void) | null>(null);
   const videoExportHideDroneRef = useRef(false);
   const videoExportTimelapseLockRef = useRef(false);
+  // SIMULATOR_EXIT_MENU_V1 · freeze the simulation while the exit screen is active.
+  const exitScreenOpenRef = useRef(false);
+  const exitClockSnapshotRef = useRef<{ multiplier: number; shouldAnimate: boolean } | null>(null);
 
   const [simulatorSettings, setSimulatorSettings] = useState<SimulatorSettings>(() => loadSimulatorSettings());
   const simulatorSettingsRef = useRef<SimulatorSettings>(simulatorSettings);
@@ -1040,6 +1042,10 @@ export default function App() {
   const [eclipsePanelOpen, setEclipsePanelOpen] = useState(false);
   const [eclipseCalculatorOpen, setEclipseCalculatorOpen] = useState(false);
   const [mainMenuOpen, setMainMenuOpen] = useState(false);
+  // SIMULATOR_EXIT_MENU_V1
+  const [exitDialogOpen, setExitDialogOpen] = useState(false);
+  const [exitScreenOpen, setExitScreenOpen] = useState(false);
+  const [exitCloseNotice, setExitCloseNotice] = useState('');
   const [locationPlacementOpen, setLocationPlacementOpen] = useState(false);
   const [bookmarksOpen, setBookmarksOpen] = useState(false); // BOOKMARK_MANAGER_WEB_V1
   const [activeMainMenuEntry, setActiveMainMenuEntry] = useState('catalog');
@@ -1650,6 +1656,97 @@ export default function App() {
     viewer.scene.requestRender();
   }, [restoreOpticsCamera, setViewerInstant, setOpticsFovValue, setOpticsTargetState]);
 
+  // SIMULATOR_EXIT_MENU_V1
+  const requestExitApplication = useCallback(() => {
+    setMainMenuOpen(false);
+    setExitCloseNotice('');
+    setExitDialogOpen(true);
+  }, []);
+
+  const confirmExitApplication = useCallback(() => {
+    const currentViewer = viewerRef.current;
+    if (currentViewer && !currentViewer.isDestroyed()) {
+      exitClockSnapshotRef.current = {
+        multiplier: currentViewer.clock.multiplier,
+        shouldAnimate: currentViewer.clock.shouldAnimate,
+      };
+      currentViewer.clock.multiplier = 0;
+      currentViewer.clock.shouldAnimate = false;
+      currentViewer.scene.requestRender();
+    }
+
+    // Stop physical movement/input but keep the observation state available for Return.
+    const state = droneStateRef.current;
+    if (state) {
+      state.velocityEast = 0;
+      state.velocityNorth = 0;
+      state.velocityUp = 0;
+    }
+    droneKeysRef.current.clear();
+    dronePointerRef.current.active = false;
+    dronePointerRef.current.dx = 0;
+    dronePointerRef.current.dy = 0;
+    clockPlayingRef.current = false;
+    setPlaying(false);
+    setTimeDirection('pause');
+
+    // Do not leave an in-progress capture running behind the exit screen.
+    if (videoExportSessionRef.current) videoExportStopRef.current?.(false);
+
+    exitScreenOpenRef.current = true;
+    setExitDialogOpen(false);
+    setMainMenuOpen(false);
+
+    // SIMULATOR_EXIT_MENU_V1_2: try to close the current tab as soon as the user confirms.
+    // Browsers usually block this when the user opened the URL manually.
+    try {
+      window.close();
+    } catch (closeError) {
+      console.debug('[Exit] Browser prevented automatic tab closing.', closeError);
+    }
+    window.setTimeout(() => {
+      if (!window.closed) {
+        setExitCloseNotice('Browserul a blocat închiderea automată a filei. O poți închide manual din bara browserului.');
+        setExitScreenOpen(true);
+      }
+    }, 250);
+  }, []);
+
+  const returnToSimulator = useCallback(() => {
+    exitScreenOpenRef.current = false;
+    droneKeysRef.current.clear();
+    dronePointerRef.current.active = false;
+    dronePointerRef.current.dx = 0;
+    dronePointerRef.current.dy = 0;
+
+    const currentViewer = viewerRef.current;
+    const previousClock = exitClockSnapshotRef.current;
+    if (currentViewer && !currentViewer.isDestroyed() && previousClock) {
+      currentViewer.clock.multiplier = previousClock.multiplier;
+      currentViewer.clock.shouldAnimate = previousClock.shouldAnimate;
+      const resumed = previousClock.shouldAnimate && previousClock.multiplier !== 0;
+      clockPlayingRef.current = resumed;
+      setPlaying(resumed);
+      setTimeDirection(resumed
+        ? (previousClock.multiplier < 0 ? 'reverse' : 'forward')
+        : 'pause');
+      currentViewer.scene.requestRender();
+    }
+    exitClockSnapshotRef.current = null;
+    setExitScreenOpen(false);
+    setExitCloseNotice('');
+  }, []);
+
+  const tryCloseBrowserTab = useCallback(() => {
+    try {
+      // Browsers allow this only when the current tab/window was script-opened.
+      window.close();
+    } catch (closeError) {
+      console.debug('[Exit] Browser prevented automatic tab closing.', closeError);
+    }
+    setExitCloseNotice('Browserul nu a permis închiderea automată a acestei file. O poți închide manual din bara browserului.');
+  }, []);
+
   const selectMainMenuEntry = useCallback((entry: MainMenuEntry) => {
     setActiveMainMenuEntry(entry.id);
     setMainMenuOpen(false);
@@ -1801,11 +1898,11 @@ export default function App() {
     }
 
     if (entry.id === 'exit') {
-      setMapNotice('Close this browser tab to exit the web application.');
+      requestExitApplication();
       return;
     }
     setMapNotice(`${entry.label} is listed in the original simulator menu. Its dedicated web controls have not been ported yet.`);
-  }, [openTimeControl, openOptics, openVideoExport, loadEclipsePathForCurrentTime]);
+  }, [openTimeControl, openOptics, openVideoExport, loadEclipsePathForCurrentTime, requestExitApplication]);
 
   const refreshLocalCircumstances = useCallback(async () => {
     setLocalCircumstancesLoading(true);
@@ -2642,6 +2739,11 @@ export default function App() {
         const current = activeViewer();
         const state = droneStateRef.current;
         if (!current || !state) return;
+        // Keep frame timing current while the exit view is shown; prevent hidden simulation drift.
+        if (exitScreenOpenRef.current) {
+          lastDroneFrameTimestamp = timestamp;
+          return;
+        }
         const celestialVisualDistance = getCelestialVisualDistance(
           cameraModeRef.current,
           overheadCameraHeightRef.current,
@@ -5602,6 +5704,38 @@ export default function App() {
           )}
         </aside>
       )}
+      {/* SIMULATOR_EXIT_MENU_V1 */}
+      {exitDialogOpen && (
+        <div className="simulator-exit-backdrop">
+          <section className="simulator-exit-card" role="dialog" aria-modal="true" aria-labelledby="simulator-exit-title">
+            <div className="simulator-exit-mark" aria-hidden="true">↪</div>
+            <div className="simulator-exit-kicker">ECLIPSE SIMULATOR · WEB EDITION</div>
+            <h2 id="simulator-exit-title">Do you want to exit?</h2>
+            <p>Are you sure you want to close Eclipse Simulator? The simulation will be paused.</p>
+            <div className="simulator-exit-actions">
+              <button type="button" className="simulator-exit-secondary" onClick={() => setExitDialogOpen(false)}>CANCEL</button>
+              <button type="button" className="simulator-exit-primary" onClick={confirmExitApplication}>YES, EXIT</button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {exitScreenOpen && (
+        <div className="simulator-exit-backdrop simulator-exit-complete">
+          <section className="simulator-exit-card" role="dialog" aria-modal="true" aria-labelledby="simulator-exited-title">
+            <div className="simulator-exit-mark" aria-hidden="true">☾</div>
+            <div className="simulator-exit-kicker">SESSION PAUSED</div>
+            <h2 id="simulator-exited-title">You have exited Eclipse Simulator.</h2>
+            <p>The simulation has been stopped. Browsers may block websites from closing tabs they did not open. You can try closing this tab or return to the simulator.</p>
+            {exitCloseNotice && <p className="simulator-exit-notice" role="status">{exitCloseNotice}</p>}
+            <div className="simulator-exit-actions simulator-exit-actions-stacked">
+              <button type="button" className="simulator-exit-primary" onClick={tryCloseBrowserTab}>CLOSE BROWSER TAB</button>
+              <button type="button" className="simulator-exit-secondary" onClick={returnToSimulator}>RETURN TO SIMULATOR</button>
+            </div>
+          </section>
+        </div>
+      )}
+
     </main>
   );
 }
