@@ -10,10 +10,12 @@ AU_KM = 149_597_870.7
 EARTH_EQUATORIAL_RADIUS_KM = 6_378.137
 SATURN_RING_OUTER_RADIUS_KM = 136_780.0
 # CELESTIAL_SMOOTH_INTERPOLATION_V4
-# Seven equally spaced ECEF samples cover +/- 60 minutes around the requested instant.
+# Seven equally spaced ECEF samples cover +/- 3 hours around the requested instant.
+# A 1-hour grid widens the usable prediction window for high simulation rates.
 # Piecewise quintic Hermite interpolation gives continuous position, velocity and acceleration.
-POSITION_SAMPLE_STEP_SECONDS = 1_200.0
-POSITION_SAMPLE_OFFSETS_SECONDS = (-3_600.0, -2_400.0, -1_200.0, 0.0, 1_200.0, 2_400.0, 3_600.0)
+# CELESTIAL_HIGH_SPEED_WINDOW_V1
+POSITION_SAMPLE_STEP_SECONDS = 3_600.0
+POSITION_SAMPLE_OFFSETS_SECONDS = (-10_800.0, -7_200.0, -3_600.0, 0.0, 3_600.0, 7_200.0, 10_800.0)
 
 BODIES: tuple[tuple[str, str, float], ...] = (
     ("Sun", "sun", 695_700.0),
@@ -70,13 +72,13 @@ def calculate_celestial_positions(
     elevation_m: float = 0.0,
     ephemeris_name: str = "de440.bsp",
 ) -> dict[str, Any]:
-    """Return apparent celestial data and five global ECEF interpolation points.
+    """Return apparent celestial data and seven global ECEF interpolation points.
 
     Topocentric apparent alt/az, distances and angular sizes remain available for
     telescope information. For scene placement, each body additionally carries
-    seven apparent ECEF positions at -3600, -2400, -1200, 0, +1200, +2400 and +3600 seconds.
-    The frontend evaluates a piecewise quintic Hermite spline every frame, with
-    C2-continuous position, velocity and acceleration across segment boundaries.
+    seven apparent ECEF positions from -10800 through +10800 seconds, at 3600-second
+    intervals. The frontend evaluates a piecewise quintic Hermite spline every
+    frame, with C2-continuous position, velocity and acceleration across boundaries.
     """
     t = module.build_tt_time(year, month, day, hour, minute, second)
     sample_times = [
@@ -111,7 +113,7 @@ def calculate_celestial_positions(
             for apparent in apparent_samples
         ]
 
-        apparent = apparent_samples[2]
+        apparent = apparent_samples[3]
         altitude, azimuth, distance = apparent.altaz(pressure_mbar=0.0)
         distance_km = float(distance.km)
         angular_diameter_deg = math.degrees(
@@ -119,9 +121,9 @@ def calculate_celestial_positions(
         )
         right_ascension, declination, _ = apparent.radec(epoch="date")
 
-        # Adjacent +/- 30 minute samples supply backwards-compatible telemetry.
-        previous_apparent = apparent_samples[1]
-        next_apparent = apparent_samples[3]
+        # Adjacent +/- 1 hour samples supply centred telemetry derivatives.
+        previous_apparent = apparent_samples[2]
+        next_apparent = apparent_samples[4]
         previous_altitude, previous_azimuth, previous_distance = previous_apparent.altaz(pressure_mbar=0.0)
         next_altitude, next_azimuth, next_distance = next_apparent.altaz(pressure_mbar=0.0)
         previous_distance_km = float(previous_distance.km)
@@ -191,9 +193,9 @@ def calculate_celestial_positions(
         pole_altitude, pole_azimuth, _ = apparent_pole.altaz(pressure_mbar=0.0)
         return float(pole_altitude.degrees), float(pole_azimuth.degrees)
 
-    pole_previous = observe_saturn_pole(sample_times[1], observer_samples[1])
-    pole_current = observe_saturn_pole(sample_times[2], observer_samples[2])
-    pole_next = observe_saturn_pole(sample_times[3], observer_samples[3])
+    pole_previous = observe_saturn_pole(sample_times[2], observer_samples[2])
+    pole_current = observe_saturn_pole(sample_times[3], observer_samples[3])
+    pole_next = observe_saturn_pole(sample_times[4], observer_samples[4])
     saturn = bodies["Saturn"]
     line_of_sight = _enu_direction(saturn["altitude_deg"], saturn["azimuth_deg"])
     pole_direction = _enu_direction(pole_current[0], pole_current[1])

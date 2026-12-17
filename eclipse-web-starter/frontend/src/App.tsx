@@ -387,8 +387,8 @@ function makeLiveCelestialRadiiProperty(
 // while their directions come from global ECEF coordinates and physical sizes.
 const CELESTIAL_VISUAL_DISTANCE_M = 5_000_000; // 5,000 km visual proxy for ground/LEO views.
 const CELESTIAL_GEO_VISUAL_DISTANCE_M = 50_000_000; // Keep GEO proxies beyond the Earth surface.
-const CELESTIAL_ECEF_SAMPLE_STEP_SECONDS = 1_200;
-const CELESTIAL_ECEF_MAX_OFFSET_SECONDS = 3_600;
+const CELESTIAL_ECEF_SAMPLE_STEP_SECONDS = 3_600;
+const CELESTIAL_ECEF_MAX_OFFSET_SECONDS = 10_800;
 
 // Keep the celestial proxy outside the visible Earth surface while avoiding
 // unnecessarily large GPU/depth-buffer distances in normal ground observations.
@@ -3310,7 +3310,14 @@ export default function App() {
           }
         }
 
-        const cameraWorldPosition = Cartesian3.clone(camera.positionWC, new Cartesian3());
+        // CELESTIAL_PROXY_CAMERA_ORIGIN_ECEF_V1
+        // The camera is expressed in the fixed local ENU anchor. Convert that
+        // current local position explicitly to ECEF instead of relying on the
+        // cached positionWC value during the preRender stage.
+        const cameraAnchor = cameraAnchorTransformRef.current;
+        const cameraWorldPosition = cameraAnchor
+          ? Matrix4.multiplyByPoint(cameraAnchor, camera.position, new Cartesian3())
+          : Cartesian3.clone(camera.positionWC, new Cartesian3());
         const visualDistance = getCelestialVisualDistance(
           cameraModeRef.current,
           overheadCameraHeightRef.current,
@@ -3363,6 +3370,13 @@ export default function App() {
         if ('far' in camera.frustum && typeof camera.frustum.far === 'number') {
           camera.frustum.far = farPlane;
         }
+
+        // CELESTIAL_HIGH_SPEED_FRAME_SYNC_V1
+        // CallbackPositionProperty / CallbackProperty buffers were written above,
+        // after Cesium's normal scene update. Refresh entity visualizers now,
+        // while preRender still runs before the draw, so this frame consumes the
+        // current Sun/Moon/planet positions instead of the previous frame's values.
+        current.dataSourceDisplay.update(current.clock.currentTime);
       };
       viewer.scene.preRender.addEventListener(onCelestialPreRender);
 
