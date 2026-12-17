@@ -8,7 +8,10 @@ type Props = {
   initialLocation: LocationDraft;
   onClose: () => void;
   onApply: (location: LocationDraft) => void;
+  altitudeMode?: 'msl' | 'agl';
 };
+
+// LOCATION_PLACEMENT_ALTITUDE_MODE_V1
 
 type MapTransform = { zoom: number; x: number; y: number };
 type MapPointer = {
@@ -69,7 +72,7 @@ function parseCoordinate(value: string, format: CoordinateFormat, maximum: numbe
   return decimal;
 }
 
-export function LocationPlacement({ initialLocation, onClose, onApply }: Props) {
+export function LocationPlacement({ initialLocation, onClose, onApply, altitudeMode = 'msl' }: Props) {
   const [coordinateFormat, setCoordinateFormat] = useState<CoordinateFormat>('dd');
   const [latitudeText, setLatitudeText] = useState(() => formatCoordinate(initialLocation.latitude, 'dd'));
   const [longitudeText, setLongitudeText] = useState(() => formatCoordinate(initialLocation.longitude, 'dd'));
@@ -148,7 +151,7 @@ export function LocationPlacement({ initialLocation, onClose, onApply }: Props) 
     setCityQuery(city.city);
     setCityResults([]);
     setSelectedCity(city);
-    setAltitudeText(String(Math.round(city.altitude_m)));
+    if (altitudeMode === 'msl') setAltitudeText(String(Math.round(city.altitude_m)));
   };
 
   const changeFormat = (nextFormat: CoordinateFormat) => {
@@ -274,7 +277,7 @@ export function LocationPlacement({ initialLocation, onClose, onApply }: Props) 
         const { latitude, longitude, altitude } = position.coords;
         setMapTransform({ zoom: 1, x: 0, y: 0 });
         setDraftCoordinates(latitude, longitude);
-        setAltitudeText(String(Math.round(altitude ?? 0)));
+        if (altitudeMode === 'msl') setAltitudeText(String(Math.round(altitude ?? 0)));
         setGeoLoading(false);
       },
       (error) => {
@@ -425,10 +428,10 @@ export function LocationPlacement({ initialLocation, onClose, onApply }: Props) 
                 <option value="dms">DMS (Degrees, Minutes &amp; Seconds)</option>
               </select>
             </label>
-            <label className="location-format-row"><span>Alt (m):</span>
+            <label className="location-format-row"><span>{altitudeMode === 'agl' ? 'Alt AGL (m):' : 'Alt MSL (m):'}</span>
               <input type="number" value={altitudeText} onChange={(event) => setAltitudeText(event.target.value)} min={-500} max={100000} step="1"/>
             </label>
-            <small>Altitude above mean sea level, in metres.</small>
+            <small>{altitudeMode === 'agl' ? 'Drone height above the local ground, in metres.' : 'Altitude above mean sea level, in metres.'}</small>
           </section>
         </div>
 

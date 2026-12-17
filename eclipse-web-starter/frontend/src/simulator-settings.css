@@ -347,3 +347,168 @@
   .simulator-settings-static-row strong { text-align: left; }
   .settings-map-pick-banner { top: 8px; left: 8px; right: 8px; transform: none; justify-content: space-between; font-size: 9px; }
 }
+
+/* SETTINGS V2 · Full credits catalogue inspired by the original desktop build. */
+.simulator-credits-overlay {
+  position: fixed;
+  z-index: 95;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  background: rgba(2, 7, 17, .86);
+  color: #eef3f8;
+  font-family: 'DM Sans', sans-serif;
+  backdrop-filter: blur(7px);
+}
+.simulator-credits-window {
+  width: min(780px, calc(100vw - 28px));
+  max-height: calc(100dvh - 36px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid rgba(104, 151, 190, .56);
+  border-radius: 4px;
+  background: rgba(12, 18, 30, .98);
+  box-shadow: 0 24px 80px rgba(0,0,0,.62);
+}
+.simulator-credits-header {
+  min-height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 17px;
+  border-bottom: 1px solid rgba(155,190,218,.22);
+  background: linear-gradient(110deg, #173b58, #1d2c43);
+}
+.simulator-credits-kicker {
+  display: block;
+  color: #8fc9e3;
+  font: 800 8px ui-monospace, monospace;
+  letter-spacing: .15em;
+}
+.simulator-credits-header h2 {
+  margin: 4px 0 0;
+  color: #fff;
+  font: 850 17px 'DM Sans', sans-serif;
+  letter-spacing: .045em;
+}
+.simulator-credits-close {
+  width: 31px;
+  min-width: 31px;
+  height: 29px;
+  border: 1px solid #925158;
+  border-radius: 3px;
+  background: #9c333d;
+  color: #fff;
+  font: 800 20px/1 Arial, sans-serif;
+  cursor: pointer;
+}
+.simulator-credits-scroll {
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 8px 26px 18px;
+  scrollbar-width: thin;
+  scrollbar-color: #536b81 #111a24;
+}
+.simulator-credits-section { padding-top: 15px; }
+.simulator-credits-section h3 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 8px 0 8px;
+  padding: 0 0 8px;
+  border-bottom: 1px solid rgba(113,160,193,.25);
+  color: #69c5e5;
+  font: 850 11px ui-monospace, monospace;
+  letter-spacing: .08em;
+}
+.simulator-credits-section h3 span {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 21px;
+  border-radius: 2px;
+  background: rgba(39,92,122,.5);
+  color: #c8effc;
+  font-size: 8px;
+}
+.simulator-credits-entry {
+  padding: 8px 6px 9px 12px;
+  border-bottom: 1px solid rgba(150,174,197,.10);
+}
+.simulator-credits-entry-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.simulator-credits-entry-heading strong {
+  color: #f0f4f8;
+  font-size: 11px;
+  font-weight: 800;
+}
+.simulator-credits-entry-heading a {
+  flex: 0 0 auto;
+  color: #78c5e6;
+  font: 800 8px ui-monospace, monospace;
+  text-decoration: none;
+}
+.simulator-credits-entry-heading a:hover { color: #b8edff; text-decoration: underline; }
+.simulator-credits-entry p {
+  margin: 4px 0 0;
+  color: #9eacba;
+  font-size: 10px;
+  line-height: 1.45;
+}
+.simulator-credits-legal {
+  margin: 24px 0 4px;
+  padding: 13px 10px 0;
+  border-top: 1px solid rgba(150,174,197,.16);
+  color: #7f8e9c;
+  font-size: 9px;
+  font-style: italic;
+  line-height: 1.55;
+  white-space: pre-line;
+}
+.simulator-credits-footer {
+  min-height: 43px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 13px;
+  border-top: 1px solid rgba(155,190,218,.18);
+  background: #111b26;
+}
+.simulator-credits-footer span {
+  color: #73889a;
+  font: 7px ui-monospace, monospace;
+  letter-spacing: .07em;
+}
+.simulator-credits-footer button {
+  min-width: 78px;
+  min-height: 29px;
+  border: 1px solid #4a87a4;
+  border-radius: 3px;
+  background: #28536b;
+  color: #fff;
+  font: 800 8px ui-monospace, monospace;
+  cursor: pointer;
+}
+.simulator-settings-start-location-display { margin: 5px 0 10px; }
+.simulator-settings-start-location-display strong { text-align: right; }
+@media (max-width: 600px) {
+  .simulator-credits-overlay { align-items: flex-start; padding: 8px; }
+  .simulator-credits-window { width: calc(100vw - 16px); max-height: calc(100dvh - 16px); }
+  .simulator-credits-scroll { padding: 6px 13px 14px; }
+  .simulator-credits-entry-heading { align-items: flex-start; flex-direction: column; gap: 4px; }
+  .simulator-credits-footer { align-items: flex-start; flex-direction: column; }
+  .simulator-credits-footer button { width: 100%; }
+  .simulator-settings-start-location-display { align-items: flex-start; flex-direction: column; gap: 4px; }
+  .simulator-settings-start-location-display strong { text-align: left; }
+}
+
