@@ -1516,6 +1516,26 @@ export default function App() {
   const selectMainMenuEntry = useCallback((entry: MainMenuEntry) => {
     setActiveMainMenuEntry(entry.id);
     setMainMenuOpen(false);
+    // LOCATION_PLACEMENT_MENU_FIX_V1
+    // Reuse the already implemented LocationPlacement component and handler.
+    if (entry.id === 'location') {
+      setEclipsePanelOpen(false);
+      setEclipseCalculatorOpen(false);
+      setLocalCircumstancesOpen(false);
+      setTimeControlOpen(false);
+      setOpticsOpen(false);
+      opticsOpenRef.current = false;
+      setVideoExportOpen(false);
+      setCameraPerspectivesOpen(false);
+      setSettingsOpen(false);
+      setSettingsLocationPickerOpen(false);
+      astronomicalTelemetryOpenRef.current = false;
+      setAstronomicalTelemetryOpen(false);
+      setLocationPlacementOpen(true);
+      setMapNotice('');
+      return;
+    }
+
     if (entry.id === 'catalog') {
       setLocalCircumstancesOpen(false);
       setTimeControlOpen(false);

@@ -329,26 +329,82 @@ class EclipseEngine:
                                    "eclipse_type": "partial", "maximum_tt_jd": float(best_jd)},
                 }
 
-            # Distinguish total and annular path at the geometric maximum.
+            # ECLIPSE_PATH_CLASSIFICATION_SURFACE_GEOMETRY_V2
+            # Classify the eclipse from the signed umbra/antumbra cone radius
+            # where the shadow axis reaches the WGS84 Earth surface. Do NOT
+            # compare geocentric angular radii here: lunar parallax means that
+            # a total eclipse at the surface can look only partial from Earth's
+            # centre (notably the 2026-08-12 eclipse).
             maximum_time = m.ts.tt_jd(best_jd)
-            sun_apparent = m.earth.at(maximum_time).observe(m.sun).apparent()
-            moon_apparent = m.earth.at(maximum_time).observe(m.moon).apparent()
-            sun_distance_km = float(sun_apparent.distance().km)
-            moon_distance_km = float(moon_apparent.distance().km)
-            sun_radius_km = float(getattr(m, "RADIUS_SUN_KM", 696000.0))
-            moon_radius_km = float(getattr(m, "RADIUS_MOON_VISUAL", getattr(m, "RADIUS_MOON_XAVIER", 1737.93)))
-            sun_radius_deg = math.degrees(math.asin(min(1.0, sun_radius_km / sun_distance_km)))
-            moon_radius_deg = math.degrees(math.asin(min(1.0, moon_radius_km / moon_distance_km)))
-            separation_deg = float(sun_apparent.separation_from(moon_apparent).degrees)
-            is_central = separation_deg <= abs(moon_radius_deg - sun_radius_deg) + 1e-6
-            eclipse_type = "total" if is_central and moon_radius_deg >= sun_radius_deg else "annular" if is_central else "partial"
-            if eclipse_type not in ("total", "annular"):
+            sun_pos = np.asarray(
+                m.earth.at(maximum_time).observe(m.sun).apparent().frame_xyz(m.itrs).km,
+                dtype=float,
+            )
+            moon_pos = np.asarray(
+                m.earth.at(maximum_time).observe(m.moon).apparent().frame_xyz(m.itrs).km,
+                dtype=float,
+            )
+            shadow_direction = moon_pos - sun_pos
+            sun_moon_distance_km = float(np.linalg.norm(shadow_direction))
+            if not math.isfinite(sun_moon_distance_km) or sun_moon_distance_km <= 0.0:
                 return {
                     "type": "FeatureCollection", "features": [],
-                    "properties": {"message": "This date has no totality/annularity central band.",
-                                   "eclipse_type": eclipse_type, "maximum_tt_jd": float(best_jd)},
+                    "properties": {"message": "Could not determine the Sun–Moon shadow axis.",
+                                   "eclipse_type": "unknown", "maximum_tt_jd": float(best_jd)},
+                }
+            shadow_direction /= sun_moon_distance_km
+
+            # Intersect the ray from the Moon, away from the Sun, with the
+            # oblate WGS84 reference ellipsoid (same axes as the upstream path solver).
+            earth_a_km, earth_c_km = 6378.137, 6356.752314
+            ox, oy, oz = moon_pos
+            dx, dy, dz = shadow_direction
+            qa = (dx * dx + dy * dy) / (earth_a_km * earth_a_km) + (dz * dz) / (earth_c_km * earth_c_km)
+            qb = 2.0 * (
+                (ox * dx + oy * dy) / (earth_a_km * earth_a_km)
+                + (oz * dz) / (earth_c_km * earth_c_km)
+            )
+            qc = (ox * ox + oy * oy) / (earth_a_km * earth_a_km) + (oz * oz) / (earth_c_km * earth_c_km) - 1.0
+            discriminant = qb * qb - 4.0 * qa * qc
+            surface_hit = None
+            direct_axis_hit = False
+            if discriminant >= 0.0 and qa > 0.0:
+                root = math.sqrt(discriminant)
+                positive_roots = [value for value in ((-qb - root) / (2.0 * qa), (-qb + root) / (2.0 * qa)) if value > 0.0]
+                if positive_roots:
+                    surface_hit = moon_pos + min(positive_roots) * shadow_direction
+                    direct_axis_hit = True
+
+            # Match the original solver's tiny near-miss projection fallback.
+            # This also handles a numerically marginal tangent contact.
+            if surface_hit is None and qa > 0.0:
+                closest_k = -qb / (2.0 * qa)
+                if closest_k > 0.0:
+                    closest_point = moon_pos + closest_k * shadow_direction
+                    ellipsoid_scale = math.sqrt(
+                        (closest_point[0] / earth_a_km) ** 2
+                        + (closest_point[1] / earth_a_km) ** 2
+                        + (closest_point[2] / earth_c_km) ** 2
+                    )
+                    if 0.0 < ellipsoid_scale < 1.002:
+                        surface_hit = closest_point / ellipsoid_scale
+
+            if surface_hit is None:
+                return {
+                    "type": "FeatureCollection", "features": [],
+                    "properties": {"message": "The calculated shadow axis does not reach the Earth surface at greatest eclipse.",
+                                   "eclipse_type": "none", "maximum_tt_jd": float(best_jd)},
                 }
 
+            moon_radius_km = float(getattr(m, "RADIUS_MOON_XAVIER", 1736.65))
+            sun_radius_km = float(getattr(m, "RADIUS_SUN_KM", 696000.0))
+            moon_to_surface_km = float(np.linalg.norm(surface_hit - moon_pos))
+            cone_taper = (sun_radius_km - moon_radius_km) / sun_moon_distance_km
+            signed_shadow_radius_km = moon_radius_km - moon_to_surface_km * cone_taper
+
+            # Positive cone radius is umbra (totality); negative is antumbra
+            # (annularity). The path solver reports absolute widths for drawing.
+            eclipse_type = "total" if signed_shadow_radius_km >= 0.0 else "annular"
             # Vincenty direct: offset the central axis by half the local path width.
             # This creates an actual geodetic polygon suitable for Cesium terrain clamping.
             a = 6378137.0
