@@ -2430,9 +2430,15 @@ export default function App() {
         }
         astronomicalTelemetryTargetRef.current = name;
         setAstronomicalTelemetryBody(body);
-        setAstronomicalTelemetryStatus('LIVE EPHEMERIS · SKYFIELD / JPL DE440');
         astronomicalTelemetryOpenRef.current = true;
         setAstronomicalTelemetryOpen(true);
+        setOpticsTargetState(name);
+        fitSelectedBody('width');
+        opticsOpenRef.current = false;
+        setOpticsOpen(false);
+        setAstronomicalTelemetryStatus(
+          `LOCKED ON ${name.toUpperCase()} · SCROLL TO ZOOM · CLICK EMPTY SKY TO RELEASE`,
+        );
       };
 
       // CELESTIAL_FORGIVING_PICK_V2
@@ -3096,6 +3102,80 @@ export default function App() {
           Cartesian3.normalize(current.camera.up, current.camera.up);
           Cartesian3.cross(current.camera.direction, current.camera.up, current.camera.right);
           Cartesian3.normalize(current.camera.right, current.camera.right);
+          // CELESTIAL_LOCK_AIM_ECEF_V2
+          // Aim from the camera's actual ECEF position at the selected body's live ECEF
+          // position. This is intentionally done after the drone pose is written, so it
+          // wins over the normal chase-camera orientation on every Cesium frame.
+          if (opticsModeRef.current) {
+            const lockedTargetEcef = celestialTargetsEcef[opticsTargetRef.current];
+            const activeAnchorTransform = cameraAnchorTransformRef.current;
+            if (lockedTargetEcef && activeAnchorTransform && anchorInverse) {
+              const cameraWorldPosition = Matrix4.multiplyByPoint(
+                activeAnchorTransform,
+                current.camera.position,
+                new Cartesian3(),
+              );
+              const directionWorld = Cartesian3.subtract(
+                lockedTargetEcef,
+                cameraWorldPosition,
+                new Cartesian3(),
+              );
+              const directionLength = Cartesian3.magnitude(directionWorld);
+              if (Number.isFinite(directionLength) && directionLength > 1) {
+                Cartesian3.divideByScalar(directionWorld, directionLength, directionWorld);
+                const directionAnchor = Matrix4.multiplyByPointAsVector(
+                  anchorInverse,
+                  directionWorld,
+                  new Cartesian3(),
+                );
+                Cartesian3.normalize(directionAnchor, current.camera.direction);
+
+                // Keep the previous roll when possible, but remove any component
+                // parallel to the new view direction. Fall back to local ENU axes
+                // when looking almost exactly along the previous up vector.
+                const upAnchor = Cartesian3.clone(current.camera.up, new Cartesian3());
+                const upProjection = Cartesian3.multiplyByScalar(
+                  current.camera.direction,
+                  Cartesian3.dot(upAnchor, current.camera.direction),
+                  new Cartesian3(),
+                );
+                Cartesian3.subtract(upAnchor, upProjection, upAnchor);
+
+                if (Cartesian3.magnitudeSquared(upAnchor) < 1e-10) {
+                  const localUpAnchor = Matrix4.multiplyByPointAsVector(
+                    droneEnuToAnchor,
+                    Cartesian3.UNIT_Z,
+                    new Cartesian3(),
+                  );
+                  const localUpProjection = Cartesian3.multiplyByScalar(
+                    current.camera.direction,
+                    Cartesian3.dot(localUpAnchor, current.camera.direction),
+                    new Cartesian3(),
+                  );
+                  Cartesian3.subtract(localUpAnchor, localUpProjection, upAnchor);
+                }
+                if (Cartesian3.magnitudeSquared(upAnchor) < 1e-10) {
+                  const localNorthAnchor = Matrix4.multiplyByPointAsVector(
+                    droneEnuToAnchor,
+                    Cartesian3.UNIT_Y,
+                    new Cartesian3(),
+                  );
+                  const northProjection = Cartesian3.multiplyByScalar(
+                    current.camera.direction,
+                    Cartesian3.dot(localNorthAnchor, current.camera.direction),
+                    new Cartesian3(),
+                  );
+                  Cartesian3.subtract(localNorthAnchor, northProjection, upAnchor);
+                }
+
+                Cartesian3.normalize(upAnchor, current.camera.up);
+                Cartesian3.cross(current.camera.direction, current.camera.up, current.camera.right);
+                Cartesian3.normalize(current.camera.right, current.camera.right);
+                Cartesian3.cross(current.camera.right, current.camera.direction, current.camera.up);
+                Cartesian3.normalize(current.camera.up, current.camera.up);
+              }
+            }
+          }
 
           // Place the 50,000 km visual proxies from the camera's *current* world
           // position, after setting this frame's camera pose. The real ECEF target
@@ -3301,7 +3381,7 @@ export default function App() {
       cameraAnchorTransformRef.current = null;
       cameraAnchorInverseRef.current = null;
     };
-  }, []);
+  }, [setOpticsTargetState, fitSelectedBody]);
 
   useEffect(() => {
     if (!globeReady) return undefined;
