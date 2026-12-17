@@ -9,11 +9,11 @@ from skyfield.framelib import itrs
 AU_KM = 149_597_870.7
 EARTH_EQUATORIAL_RADIUS_KM = 6_378.137
 SATURN_RING_OUTER_RADIUS_KM = 136_780.0
-# Five equally spaced samples cover +/- one hour around the requested instant.
-# At 3,000x playback and a 0.5 s request cadence this leaves ample room for
-# local request latency while keeping the interpolation local and well behaved.
-POSITION_SAMPLE_STEP_SECONDS = 1_800.0
-POSITION_SAMPLE_OFFSETS_SECONDS = (-3_600.0, -1_800.0, 0.0, 1_800.0, 3_600.0)
+# CELESTIAL_SMOOTH_INTERPOLATION_V4
+# Seven equally spaced ECEF samples cover +/- 60 minutes around the requested instant.
+# Piecewise quintic Hermite interpolation gives continuous position, velocity and acceleration.
+POSITION_SAMPLE_STEP_SECONDS = 1_200.0
+POSITION_SAMPLE_OFFSETS_SECONDS = (-3_600.0, -2_400.0, -1_200.0, 0.0, 1_200.0, 2_400.0, 3_600.0)
 
 BODIES: tuple[tuple[str, str, float], ...] = (
     ("Sun", "sun", 695_700.0),
@@ -74,9 +74,9 @@ def calculate_celestial_positions(
 
     Topocentric apparent alt/az, distances and angular sizes remain available for
     telescope information. For scene placement, each body additionally carries
-    five apparent ECEF positions at -3600, -1800, 0, +1800 and +3600 seconds.
-    The frontend evaluates a bounded 4th-degree Lagrange interpolant every frame;
-    it does not extrapolate stale ENU directions or astronomical distances.
+    seven apparent ECEF positions at -3600, -2400, -1200, 0, +1200, +2400 and +3600 seconds.
+    The frontend evaluates a piecewise quintic Hermite spline every frame, with
+    C2-continuous position, velocity and acceleration across segment boundaries.
     """
     t = module.build_tt_time(year, month, day, hour, minute, second)
     sample_times = [

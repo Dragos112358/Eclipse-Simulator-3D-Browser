@@ -107,7 +107,7 @@ export type CelestialBodyPosition = {
   right_ascension_deg: number;
   declination_deg: number;
   direction_enu: [number, number, number];
-  /** Five global ECEF points at -3600, -1800, 0, +1800 and +3600 simulated seconds. */
+  /** Seven global ECEF points at -3600…+3600 simulated seconds, spaced by rate_interval_seconds. */
   position_ecef_samples_km: [number, number, number][];
   direction_rate_enu_per_s: [number, number, number];
   direction_acceleration_enu_per_s2: [number, number, number];
@@ -125,6 +125,7 @@ export type CelestialBodyPosition = {
   saturn_pole_azimuth_deg?: number;
 };
 
+// CELESTIAL_SMOOTH_INTERPOLATION_V4
 export type CelestialPositionsResponse = {
   ephemeris: string;
   rate_interval_seconds: number;
