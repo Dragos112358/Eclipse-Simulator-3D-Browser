@@ -1,0 +1,103 @@
+/* Saved Locations / Bookmarks panel */
+.bookmarks-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1250;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  background: rgba(3, 8, 18, .72);
+  backdrop-filter: blur(7px);
+}
+.bookmarks-window {
+  width: min(940px, calc(100vw - 36px));
+  max-height: min(900px, calc(100vh - 36px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: #eef4fa;
+  background: #222333;
+  border: 1px solid rgba(135, 174, 203, .32);
+  border-radius: 7px;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, .56);
+}
+.bookmarks-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 15px 20px;
+  background: #555663;
+  border-bottom: 1px solid rgba(255,255,255,.08);
+}
+.bookmarks-kicker { display:block; margin-bottom:4px; color:#9fd5e8; font:700 9px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing:.16em; }
+.bookmarks-header h2 { margin:0; color:#fff; font-size:17px; font-weight:800; letter-spacing:.035em; }
+.bookmarks-close { width:35px; height:35px; flex:none; border:0; border-radius:4px; color:#fff; background:#a83c42; font-size:25px; line-height:1; cursor:pointer; }
+.bookmarks-close:hover,.bookmarks-delete:hover { background:#c94c51; }
+.bookmarks-content { overflow:auto; padding:16px; }
+.bookmarks-create-section { padding:14px; background:#393a49; border:1px solid rgba(255,255,255,.06); border-radius:5px; }
+.bookmarks-section-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:12px; }
+.bookmarks-section-heading h3 { margin:0; color:#a9d8e9; font-size:12px; font-weight:800; letter-spacing:.04em; }
+.bookmarks-section-heading > span { color:#9aa8b7; font:700 10px ui-monospace,monospace; }
+.bookmarks-form-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
+.bookmarks-field { display:flex; min-width:0; flex-direction:column; gap:6px; color:#bdc8d4; font-size:10px; font-weight:800; letter-spacing:.035em; }
+.bookmarks-field-wide { grid-column:1 / -1; }
+.bookmarks-field-label { color:#bdc8d4; font-size:10px; font-weight:800; }
+.bookmarks-field-label small { margin-left:6px; color:#71b7d2; }
+.bookmarks-field input,.bookmarks-field textarea,.bookmarks-field select {
+  width:100%; min-width:0; box-sizing:border-box; padding:10px 11px;
+  border:1px solid rgba(176,193,211,.2); border-radius:3px;
+  color:#f1f5f9; background:#252634; outline:none; color-scheme:dark;
+  font:500 13px/1.35 Inter,system-ui,sans-serif;
+}
+.bookmarks-field input:focus,.bookmarks-field textarea:focus,.bookmarks-field select:focus { border-color:#64b8d7; box-shadow:0 0 0 2px rgba(72,166,205,.14); }
+.bookmarks-field textarea { resize:vertical; min-height:54px; }
+.bookmarks-form-actions { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:14px; }
+.bookmarks-form-actions button,.bookmarks-footer button,.bookmarks-item-actions button {
+  min-height:39px; border:1px solid rgba(255,255,255,.18); border-radius:4px;
+  color:#fff; font-size:11px; font-weight:800; letter-spacing:.025em; cursor:pointer;
+}
+.bookmarks-read-current { background:#476d9e; }
+.bookmarks-read-current:hover { background:#5884b7; }
+.bookmarks-save,.bookmarks-visit { background:#378d4b; }
+.bookmarks-save:hover,.bookmarks-visit:hover { background:#43a65a; }
+.bookmarks-help { margin:10px 0 0; color:#aab1bf; font-size:11px; line-height:1.45; }
+.bookmarks-list-section { margin-top:17px; }
+.bookmarks-list-tools { display:flex; align-items:center; gap:7px; }
+.bookmarks-list-tools button,.bookmarks-import-button {
+  display:inline-flex; align-items:center; justify-content:center; min-height:28px; padding:0 9px;
+  border:1px solid rgba(151,187,209,.25); border-radius:3px; color:#bcd8e9; background:#303444;
+  font-size:9px; font-weight:800; cursor:pointer;
+}
+.bookmarks-list-tools button:disabled { opacity:.4; cursor:not-allowed; }
+.bookmarks-import-button input { display:none; }
+.bookmarks-list { display:flex; flex-direction:column; gap:6px; }
+.bookmarks-item { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 11px; background:#51515d; border:1px solid rgba(255,255,255,.08); border-radius:4px; }
+.bookmarks-item-copy { display:flex; min-width:0; flex:1; flex-direction:column; gap:4px; }
+.bookmarks-item-copy strong { color:#fff; font-size:13px; font-weight:800; overflow-wrap:anywhere; }
+.bookmarks-item-copy span { color:#c6d6e5; font:500 10px/1.4 ui-monospace,SFMono-Regular,monospace; }
+.bookmarks-item-copy p { margin:2px 0; color:#e0e0e5; font-size:11px; line-height:1.4; overflow-wrap:anywhere; }
+.bookmarks-item-copy small { color:#b9c0cc; font:600 9px/1.4 ui-monospace,SFMono-Regular,monospace; }
+.bookmarks-item-actions { display:flex; flex:none; align-items:center; gap:5px; }
+.bookmarks-item-actions button { min-width:66px; padding:0 12px; }
+.bookmarks-delete { min-width:37px!important; padding:0!important; background:#9a4146; font-size:19px!important; }
+.bookmarks-empty { display:flex; flex-direction:column; align-items:center; gap:7px; padding:28px 16px; border:1px dashed rgba(160,181,203,.24); border-radius:4px; color:#aeb8c7; text-align:center; }
+.bookmarks-empty strong { color:#dae5f0; font-size:11px; letter-spacing:.05em; }
+.bookmarks-empty span { max-width:440px; font-size:11px; line-height:1.5; }
+.bookmarks-footer { display:flex; align-items:center; justify-content:space-between; gap:14px; padding:11px 16px; background:#272838; border-top:1px solid rgba(255,255,255,.08); }
+.bookmarks-status { flex:1; color:#8fc9d9; font:600 10px/1.4 ui-monospace,SFMono-Regular,monospace; }
+.bookmarks-status.is-error { color:#ff9b9b; }
+.bookmarks-footer button { min-width:105px; padding:0 16px; background:#4d6780; }
+.bookmarks-footer button:hover { background:#607f9c; }
+@media (max-width:680px) {
+  .bookmarks-overlay { padding:8px; }
+  .bookmarks-window { width:calc(100vw - 16px); max-height:calc(100vh - 16px); }
+  .bookmarks-content { padding:10px; }
+  .bookmarks-create-section { padding:10px; }
+  .bookmarks-form-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; }
+  .bookmarks-item { align-items:flex-start; flex-direction:column; }
+  .bookmarks-item-actions { width:100%; }
+  .bookmarks-item-actions .bookmarks-visit { flex:1; }
+  .bookmarks-section-heading { align-items:flex-start; }
+  .bookmarks-form-actions { grid-template-columns:1fr; }
+}

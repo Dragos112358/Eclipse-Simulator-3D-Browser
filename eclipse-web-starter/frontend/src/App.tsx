@@ -37,6 +37,8 @@ import { calculateCelestialPositions, calculateLocal, calculatePath, type Celest
 import './eclipse-path-map.css';
 import { EclipseCatalog } from './components/eclipse-catalog/EclipseCatalog';
 import { LocationPlacement } from './components/location-placement/LocationPlacement';
+import { BookmarkManager, type BookmarkCurrentData, type SimulatorBookmark } from './components/bookmarks/BookmarkManager';
+import { HelpSearch, type HelpNavigation } from './components/help-search/HelpSearch';
 import type { EclipseCatalogEvent, EclipseCityRow } from './components/eclipse-catalog/types';
 import './simulator-menus.css';
 import './simulator-settings.css';
@@ -953,6 +955,8 @@ export default function App() {
   const [settingsMessage, setSettingsMessage] = useState('');
   const [settingsCreditsOpen, setSettingsCreditsOpen] = useState(false);
   const [settingsLocationPickerOpen, setSettingsLocationPickerOpen] = useState(false);
+  // HELP_SEARCH_WEB_V1
+  const [helpSearchOpen, setHelpSearchOpen] = useState(false);
   // ECLIPSE_SIMULATOR_SETTINGS_V2_LOCATION_AND_CREDITS
 
   const [date, setDate] = useState(INITIAL_DATE);
@@ -970,6 +974,7 @@ export default function App() {
   const [eclipseCalculatorOpen, setEclipseCalculatorOpen] = useState(false);
   const [mainMenuOpen, setMainMenuOpen] = useState(false);
   const [locationPlacementOpen, setLocationPlacementOpen] = useState(false);
+  const [bookmarksOpen, setBookmarksOpen] = useState(false); // BOOKMARK_MANAGER_WEB_V1
   const [activeMainMenuEntry, setActiveMainMenuEntry] = useState('catalog');
   const [timeControlOpen, setTimeControlOpen] = useState(false);
   const [dayInput, setDayInput] = useState('12');
@@ -1513,6 +1518,71 @@ export default function App() {
     }
   }, [eclipsePathData, showEclipseBand, showEclipseAxis]);
 
+  // BOOKMARK_MANAGER_WEB_V1: capture and restore a complete astronomical observation frame.
+  const getCurrentBookmarkData = useCallback((): BookmarkCurrentData | null => {
+    const viewer = viewerRef.current;
+    const state = droneStateRef.current;
+    if (!viewer || viewer.isDestroyed() || !state) return null;
+    return {
+      dateTimeUtc: JulianDate.toDate(viewer.clock.currentTime).toISOString(),
+      latitude: state.latitude,
+      longitude: state.longitude,
+      altitudeM: state.altitude,
+      fovDeg: opticsFovRef.current,
+      trackingTarget: opticsTargetRef.current as BookmarkCurrentData['trackingTarget'],
+    };
+  }, []);
+
+  const visitBookmark = useCallback((bookmark: SimulatorBookmark) => {
+    const viewer = viewerRef.current;
+    const state = droneStateRef.current;
+    const instant = new Date(bookmark.dateTimeUtc);
+    if (!viewer || viewer.isDestroyed() || !state || Number.isNaN(instant.getTime())) {
+      setMapNotice('The saved bookmark could not be restored because the simulator is not ready or its date is invalid.');
+      return;
+    }
+    if (opticsModeRef.current) restoreOpticsCamera();
+    const longitude = wrapLongitude(bookmark.longitude);
+    const altitude = clamp(bookmark.altitudeM, -500, 100000);
+    const retainedOffset = clamp(droneAltitudeOffsetRef.current, DRONE_MIN_REFERENCE_OFFSET_M, DRONE_MAX_REFERENCE_OFFSET_M);
+    droneAltitudeOffsetRef.current = retainedOffset;
+    droneReferenceElevationRef.current = altitude - retainedOffset;
+    state.latitude = bookmark.latitude;
+    state.longitude = longitude;
+    state.altitude = altitude;
+    state.velocityEast = 0;
+    state.velocityNorth = 0;
+    state.velocityUp = 0;
+    dronePointerRef.current.active = false;
+    dronePointerRef.current.dx = 0;
+    dronePointerRef.current.dy = 0;
+    orbitalMotionRef.current = null;
+    cameraAnchorTransformRef.current = null;
+    cameraAnchorInverseRef.current = null;
+    cameraModeRef.current = 'ground';
+    setCameraMode('ground');
+    viewer.entities.removeById('eclipse-observer');
+    setViewerInstant(instant, true);
+    setLatitude(bookmark.latitude.toFixed(5));
+    setLongitude(longitude.toFixed(5));
+    setElevation(altitude.toFixed(1));
+    setDroneTelemetry((current) => ({
+      ...current,
+      altitude: retainedOffset,
+      absoluteAltitude: altitude,
+      speed: 0,
+      verticalSpeed: 0,
+      latitude: bookmark.latitude,
+      longitude,
+    }));
+    setOpticsFovValue(bookmark.fovDeg);
+    setOpticsTargetState(bookmark.trackingTarget);
+    setBookmarksOpen(false);
+    setMainMenuOpen(false);
+    setMapNotice(`Bookmark restored: ${bookmark.title} · ${bookmark.latitude.toFixed(4)}°, ${longitude.toFixed(4)}° · ${instant.toISOString()}`);
+    viewer.scene.requestRender();
+  }, [restoreOpticsCamera, setViewerInstant, setOpticsFovValue, setOpticsTargetState]);
+
   const selectMainMenuEntry = useCallback((entry: MainMenuEntry) => {
     setActiveMainMenuEntry(entry.id);
     setMainMenuOpen(false);
@@ -1533,6 +1603,26 @@ export default function App() {
       setAstronomicalTelemetryOpen(false);
       setLocationPlacementOpen(true);
       setMapNotice('');
+      return;
+    }
+
+    if (entry.id === 'help') {
+      setEclipsePanelOpen(false);
+      setEclipseCalculatorOpen(false);
+      setLocationPlacementOpen(false);
+      setSettingsOpen(false);
+      setSettingsLocationPickerOpen(false);
+      setSettingsCreditsOpen(false);
+      setTimeControlOpen(false);
+      setOpticsOpen(false);
+      opticsOpenRef.current = false;
+      setVideoExportOpen(false);
+      setCameraPerspectivesOpen(false);
+      setLocalCircumstancesOpen(false);
+      setEclipsePathOpen(false);
+      astronomicalTelemetryOpenRef.current = false;
+      setAstronomicalTelemetryOpen(false);
+      setHelpSearchOpen(true);
       return;
     }
 
@@ -1622,6 +1712,27 @@ export default function App() {
       return;
     }
 
+    if (entry.id === 'bookmarks') {
+      setEclipsePathOpen(false);
+      setEclipsePanelOpen(false);
+      setEclipseCalculatorOpen(false);
+      setLocalCircumstancesOpen(false);
+      setTimeControlOpen(false);
+      setOpticsOpen(false);
+      opticsOpenRef.current = false;
+      setVideoExportOpen(false);
+      setCameraPerspectivesOpen(false);
+      setSettingsOpen(false);
+      setSettingsCreditsOpen(false);
+      setSettingsLocationPickerOpen(false);
+      setLocationPlacementOpen(false);
+      astronomicalTelemetryOpenRef.current = false;
+      setAstronomicalTelemetryOpen(false);
+      setBookmarksOpen(true);
+      setMapNotice('');
+      return;
+    }
+
     if (entry.id === 'exit') {
       setMapNotice('Close this browser tab to exit the web application.');
       return;
@@ -1678,6 +1789,41 @@ export default function App() {
     setLocalCircumstancesOpen(true);
     void refreshLocalCircumstances();
   }, [localCircumstancesOpen, refreshLocalCircumstances]);
+
+  // HELP_SEARCH_WEB_V1: every GO THERE action routes to an existing browser menu.
+  const navigateFromHelp = useCallback((destination: HelpNavigation) => {
+    setHelpSearchOpen(false);
+
+    if (destination.target === 'local-data') {
+      void toggleLocalCircumstances();
+      return;
+    }
+
+    const menuEntries: Record<Exclude<HelpNavigation['target'], 'local-data'>, MainMenuEntry> = {
+      settings: { id: 'settings', label: 'Settings / Performance', icon: '⚙' },
+      time: { id: 'time', label: 'Time Control', icon: '◷' },
+      optics: { id: 'optics', label: 'Optics & Telescope', icon: '◎' },
+      location: { id: 'location', label: 'Location Placement', icon: '⌖' },
+      camera: { id: 'camera', label: 'Camera Perspectives', icon: '◉' },
+      live: { id: 'live', label: 'Live Telemetry', icon: '⌁' },
+      catalog: { id: 'catalog', label: 'Eclipse Catalog', icon: '☼' },
+      map: { id: 'map', label: '2D Eclipse Path Map', icon: '▱' },
+      export: { id: 'export', label: 'Video / Timelapse Export', icon: '▣' },
+    };
+
+    selectMainMenuEntry(menuEntries[destination.target]);
+
+    if (destination.section === 'credits') {
+      window.requestAnimationFrame(() => setSettingsCreditsOpen(true));
+      return;
+    }
+    if (destination.section) {
+      const sectionId = `help-anchor-${destination.section}`;
+      window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+        document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }));
+    }
+  }, [selectMainMenuEntry, toggleLocalCircumstances]);
 
   const exportLocalCircumstances = useCallback((format: 'csv' | 'txt') => {
     if (!localCircumstancesResult || !localObserverSnapshot) return;
@@ -4479,6 +4625,18 @@ export default function App() {
       )}
 
       
+      {helpSearchOpen && (
+        <HelpSearch onClose={() => setHelpSearchOpen(false)} onNavigate={navigateFromHelp} />
+      )}
+
+      {bookmarksOpen && (
+        <BookmarkManager
+          onClose={() => setBookmarksOpen(false)}
+          getCurrentData={getCurrentBookmarkData}
+          onVisit={visitBookmark}
+        />
+      )}
+
       {eclipsePathOpen && (
         <section className="eclipse-path-overlay" role="dialog" aria-modal="true" aria-label="Eclipse path map">
           <div className="eclipse-path-window">
@@ -4538,7 +4696,7 @@ export default function App() {
             </header>
 
             <div className="simulator-settings-scroll">
-              <section className="simulator-settings-section">
+              <section id="help-anchor-performance" data-help-section="performance" className="simulator-settings-section">
                 <div className="simulator-settings-section-title"><span>01</span><h3>DISPLAY &amp; PERFORMANCE</h3></div>
                 <div className="simulator-settings-row">
                   <label htmlFor="settings-display-mode">Display mode</label>
@@ -4579,7 +4737,7 @@ export default function App() {
                 <p className="simulator-settings-hint">A web page cannot reliably switch the operating system's VSync setting. The browser compositor controls it.</p>
               </section>
 
-              <section className="simulator-settings-section">
+              <section id="help-anchor-cesium" data-help-section="cesium" className="simulator-settings-section">
                 <div className="simulator-settings-section-title"><span>02</span><h3>CESIUM WORLD &amp; ENVIRONMENT</h3></div>
                 <div className="simulator-settings-row">
                   <label htmlFor="settings-terrain-quality">3D terrain detail</label>
@@ -4609,7 +4767,7 @@ export default function App() {
                 </div>
               </section>
 
-              <section className="simulator-settings-section">
+              <section id="help-anchor-flight" data-help-section="flight" className="simulator-settings-section">
                 <div className="simulator-settings-section-title"><span>03</span><h3>FLIGHT, CAMERA &amp; INTERFACE</h3></div>
                 <label className="simulator-settings-check"><input type="checkbox" checked={settingsDraft.showDrone} onChange={(event) => setSettingsDraft((current) => ({ ...current, showDrone: event.target.checked }))}/><span>Show drone model and marker</span></label>
                 <label className="simulator-settings-check"><input type="checkbox" checked={settingsDraft.hideUi} onChange={(event) => setSettingsDraft((current) => ({ ...current, hideUi: event.target.checked }))}/><span>Hide simulator interface (a SHOW UI button remains)</span></label>
@@ -4623,7 +4781,7 @@ export default function App() {
                 </div>
               </section>
 
-              <section className="simulator-settings-section">
+              <section id="help-anchor-location" data-help-section="location" className="simulator-settings-section">
                 <div className="simulator-settings-section-title"><span>04</span><h3>FLIGHT START LOCATION</h3></div>
                 <div className="simulator-settings-static-row simulator-settings-start-location-display">
                   <span>Saved launch coordinates</span>
@@ -4644,12 +4802,12 @@ export default function App() {
                 <p className="simulator-settings-hint">Search for a city, enter exact latitude / longitude, or click the 2D world map. Drag to pan and use the mouse wheel or + / − controls to zoom. The selected location is saved as the next launch point only after you press APPLY SETTINGS.</p>
               </section>
 
-              <section className="simulator-settings-section simulator-settings-unavailable">
+              <section id="help-anchor-shadows" data-help-section="shadows" className="simulator-settings-section simulator-settings-unavailable">
                 <div className="simulator-settings-section-title"><span>05</span><h3>UMBRA / PENUMBRA &amp; GROUND PROJECTION</h3></div>
                 <p>The current browser frontend does not yet create the Unreal umbra/penumbra cone meshes or the 2D ground-projection geometry. Therefore this panel does not expose colour or visibility sliders that would only change saved values without changing the 3D scene. Those controls can be enabled after the shadow renderer itself is ported to Cesium.</p>
               </section>
 
-              <section className="simulator-settings-section">
+              <section id="help-anchor-credits" data-help-section="credits" className="simulator-settings-section">
                 <div className="simulator-settings-section-title"><span>06</span><h3>CREDITS &amp; LICENSES</h3></div>
                 <button type="button" className="settings-secondary-button settings-credits-toggle" onClick={() => setSettingsCreditsOpen(true)}>VIEW CREDITS &amp; LICENSES</button>
                 <p className="simulator-settings-hint">Development contributors, astronomy data providers, software dependencies, visual assets, licenses and research references.</p>
