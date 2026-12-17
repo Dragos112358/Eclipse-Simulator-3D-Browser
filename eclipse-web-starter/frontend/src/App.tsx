@@ -34,6 +34,7 @@ import {
   type ImageryLayer,
 } from 'cesium';
 import { calculateCelestialPositions, calculateLocal, calculatePath, type CelestialBodyPosition, type EclipseResult } from './api';
+import './eclipse-path-map.css';
 import { EclipseCatalog } from './components/eclipse-catalog/EclipseCatalog';
 import { LocationPlacement } from './components/location-placement/LocationPlacement';
 import type { EclipseCatalogEvent, EclipseCityRow } from './components/eclipse-catalog/types';
@@ -896,6 +897,7 @@ function EclipseDisc({ result }: { result: EclipseResult }) {
 export default function App() {
   const globeHost = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<Viewer | null>(null);
+  const eclipsePathDataSourceRef = useRef<GeoJsonDataSource | null>(null);
   const terrainProviderRef = useRef<CesiumTerrainProvider | null>(null);
   const droneEntityRef = useRef<ReturnType<Viewer['entities']['add']> | null>(null);
   const droneModelRigRef = useRef<DroneModelRig | null>(null);
@@ -1038,6 +1040,15 @@ export default function App() {
   });
 
   const [result, setResult] = useState<EclipseResult | null>(null);
+  // ECLIPSE_PATH_MAP_V1
+  const [eclipsePathOpen, setEclipsePathOpen] = useState(false);
+  const [eclipsePathLoading, setEclipsePathLoading] = useState(false);
+  const [eclipsePathError, setEclipsePathError] = useState('');
+  const [eclipsePathData, setEclipsePathData] = useState<Awaited<ReturnType<typeof calculatePath>> | null>(null);
+  const [showEclipseBand, setShowEclipseBand] = useState(true);
+  const [showEclipseAxis, setShowEclipseAxis] = useState(true);
+  const [showEclipsePathOnGlobe, setShowEclipsePathOnGlobe] = useState(false);
+
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [mapNotice, setMapNotice] = useState('');
@@ -1422,6 +1433,86 @@ export default function App() {
     setActiveMainMenuEntry('export');
   }, [droneTelemetry.latitude, droneTelemetry.longitude, droneTelemetry.absoluteAltitude]);
 
+  // ECLIPSE_PATH_MAP_V1: request global path from the same Skyfield engine.
+  const loadEclipsePathForCurrentTime = useCallback(async () => {
+    const viewer = viewerRef.current;
+    const instant = viewer && !viewer.isDestroyed()
+      ? JulianDate.toDate(viewer.clock.currentTime)
+      : new Date(`${date}T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00Z`);
+    if (Number.isNaN(instant.getTime())) {
+      setEclipsePathError('The simulation clock does not contain a valid date/time.');
+      return;
+    }
+    const dateValue = `${String(instant.getUTCFullYear()).padStart(4, '0')}-${String(instant.getUTCMonth()+1).padStart(2, '0')}-${String(instant.getUTCDate()).padStart(2, '0')}`;
+    setEclipsePathLoading(true);
+    setEclipsePathError('');
+    setEclipsePathData(null);
+    const previousSource = eclipsePathDataSourceRef.current;
+    if (previousSource && viewer && !viewer.isDestroyed()) viewer.dataSources.remove(previousSource, true);
+    eclipsePathDataSourceRef.current = null;
+    setShowEclipsePathOnGlobe(false);
+    try {
+      const path = await calculatePath({ date: dateValue, hour: instant.getUTCHours(), minute: instant.getUTCMinutes(), second: instant.getUTCSeconds() + instant.getUTCMilliseconds()/1000 });
+      setEclipsePathData(path);
+      if (!path.features.length && path.properties?.message) setEclipsePathError(String(path.properties.message));
+    } catch (error) {
+      setEclipsePathError(errorMessage(error));
+    } finally {
+      setEclipsePathLoading(false);
+    }
+  }, [date, hour, minute]);
+
+  const applyEclipsePathToGlobe = useCallback(async (enabled: boolean) => {
+    const viewer = viewerRef.current;
+    if (!viewer || viewer.isDestroyed()) {
+      setEclipsePathError('Cesium globe is not ready yet.');
+      return;
+    }
+    if (!enabled) {
+      const existing = eclipsePathDataSourceRef.current;
+      if (existing) viewer.dataSources.remove(existing, true);
+      eclipsePathDataSourceRef.current = null;
+      setShowEclipsePathOnGlobe(false);
+      return;
+    }
+    if (!eclipsePathData || !eclipsePathData.features.length) {
+      setEclipsePathError('No central totality/annularity band is available for this date. Calculate a valid eclipse path first.');
+      return;
+    }
+    const selected = {
+      type: 'FeatureCollection',
+      features: eclipsePathData.features.filter((feature) => {
+        const kind = String(feature.properties?.kind ?? '');
+        return (kind === 'central_shadow_band' && showEclipseBand) || (kind === 'central_shadow_axis' && showEclipseAxis);
+      }),
+    };
+    const old = eclipsePathDataSourceRef.current;
+    if (old) viewer.dataSources.remove(old, true);
+    eclipsePathDataSourceRef.current = null;
+    if (!selected.features.length) {
+      setShowEclipsePathOnGlobe(false);
+      setEclipsePathError('Choose the band or centreline before displaying it on Cesium.');
+      return;
+    }
+    try {
+      const source = await GeoJsonDataSource.load(selected as unknown as object, {
+        clampToGround: true,
+        stroke: Color.fromCssColorString('#ff3b35'),
+        strokeWidth: 3,
+        fill: Color.fromCssColorString('#ff3030').withAlpha(0.30),
+        markerSize: 0,
+      });
+      if (viewer.isDestroyed()) return;
+      await viewer.dataSources.add(source);
+      eclipsePathDataSourceRef.current = source;
+      setShowEclipsePathOnGlobe(true);
+      viewer.scene.requestRender();
+      setEclipsePathError('');
+    } catch (error) {
+      setEclipsePathError(`Could not add the eclipse corridor to Cesium: ${errorMessage(error)}`);
+    }
+  }, [eclipsePathData, showEclipseBand, showEclipseAxis]);
+
   const selectMainMenuEntry = useCallback((entry: MainMenuEntry) => {
     setActiveMainMenuEntry(entry.id);
     setMainMenuOpen(false);
@@ -1447,6 +1538,24 @@ export default function App() {
       openVideoExport();
       return;
     }
+    if (entry.id === 'map') {
+      setEclipsePathOpen(true);
+      setEclipsePathError('');
+      setEclipsePanelOpen(false);
+      setEclipseCalculatorOpen(false);
+      setSettingsOpen(false);
+      setSettingsLocationPickerOpen(false);
+      setLocationPlacementOpen(false);
+      setTimeControlOpen(false);
+      setOpticsOpen(false);
+      opticsOpenRef.current = false;
+      setLocalCircumstancesOpen(false);
+      setVideoExportOpen(false);
+      setCameraPerspectivesOpen(false);
+      void loadEclipsePathForCurrentTime();
+      return;
+    }
+
     if (entry.id === 'settings') {
       setSettingsDraft(simulatorSettingsRef.current);
       setSettingsMessage('');
@@ -1498,7 +1607,7 @@ export default function App() {
       return;
     }
     setMapNotice(`${entry.label} is listed in the original simulator menu. Its dedicated web controls have not been ported yet.`);
-  }, [openTimeControl, openOptics, openVideoExport]);
+  }, [openTimeControl, openOptics, openVideoExport, loadEclipsePathForCurrentTime]);
 
   const refreshLocalCircumstances = useCallback(async () => {
     setLocalCircumstancesLoading(true);
@@ -3436,14 +3545,16 @@ export default function App() {
         const path = await calculatePath({ date, hour: utcHour, minute: utcMinute, second: 0 });
         if (requestId !== requestIdRef.current) return;
         if (viewer && !viewer.isDestroyed()) {
-          viewer.dataSources.removeAll(true);
+          const previousPathSource = eclipsePathDataSourceRef.current;
+          if (previousPathSource) viewer.dataSources.remove(previousPathSource, true);
+          eclipsePathDataSourceRef.current = null;
           if (path.features.length > 0) {
             const source = await GeoJsonDataSource.load(path as unknown as object, {
               stroke: Color.ORANGE,
               strokeWidth: 4,
               clampToGround: true,
             });
-            if (requestId === requestIdRef.current && !viewer.isDestroyed()) await viewer.dataSources.add(source);
+            if (requestId === requestIdRef.current && !viewer.isDestroyed()) { await viewer.dataSources.add(source); eclipsePathDataSourceRef.current = source; }
           } else {
             setMapNotice('The local eclipse calculation succeeded, but the path endpoint returned no line features.');
           }
@@ -4348,6 +4459,53 @@ export default function App() {
       )}
 
       
+      {eclipsePathOpen && (
+        <section className="eclipse-path-overlay" role="dialog" aria-modal="true" aria-label="Eclipse path map">
+          <div className="eclipse-path-window">
+            <header className="eclipse-path-header">
+              <div><span className="eclipse-path-kicker">GLOBAL SHADOW GEOMETRY · SKYFIELD / JPL</span><h2>2D ECLIPSE PATH MAP</h2></div>
+              <button type="button" className="eclipse-path-close" onClick={() => setEclipsePathOpen(false)} aria-label="Close eclipse path map">×</button>
+            </header>
+            <div className="eclipse-path-map-wrap">
+              <div className="eclipse-path-world" role="img" aria-label="World map with calculated eclipse path">
+                <svg viewBox="0 0 1200 560" preserveAspectRatio="none">
+                  <defs><clipPath id="eclipse-path-map-clip"><rect x="0" y="0" width="1200" height="560"/></clipPath></defs>
+                  <g clipPath="url(#eclipse-path-map-clip)">
+                    {eclipsePathData?.features.map((feature, index) => {
+                      const coords = feature.geometry.coordinates as number[][] | number[][][];
+                      const points = feature.geometry.type === 'Polygon' ? ((coords as number[][][])[0] ?? []) : (coords as number[][]);
+                      const pathD = points.map((point, pointIndex) => `${pointIndex ? 'L' : 'M'}${((point[0] + 180) / 360 * 1200).toFixed(2)},${((90 - point[1]) / 180 * 560).toFixed(2)}`).join(' ') + (feature.geometry.type === 'Polygon' ? ' Z' : '');
+                      const isBand = feature.properties.kind === 'central_shadow_band';
+                      if ((isBand && !showEclipseBand) || (!isBand && !showEclipseAxis)) return null;
+                      return <path key={`${String(feature.properties.kind)}-${index}`} d={pathD} className={isBand ? 'eclipse-path-band' : 'eclipse-path-axis'}/>;
+                    })}
+                  </g>
+                </svg>
+                {!eclipsePathData?.features.length && <div className="eclipse-path-map-empty">{eclipsePathLoading ? 'CALCULATING GLOBAL ECLIPSE PATH…' : 'NO CENTRAL ECLIPSE PATH FOR THIS DATE'}</div>}
+              </div>
+              <div className="eclipse-path-map-caption">WORLD MAP · EQUIRECTANGULAR PROJECTION · WGS84 GROUND GEOMETRY</div>
+            </div>
+            <div className="eclipse-path-controls">
+              <section className="eclipse-path-options">
+                <h3>PATH VISIBILITY</h3>
+                <label><input type="checkbox" checked={showEclipseBand} onChange={(event) => setShowEclipseBand(event.target.checked)}/><span>Show {eclipsePathData?.properties?.eclipse_type === 'annular' ? 'annularity' : 'totality'} band</span></label>
+                <label><input type="checkbox" checked={showEclipseAxis} onChange={(event) => setShowEclipseAxis(event.target.checked)}/><span>Show central eclipse axis</span></label>
+                <button type="button" className="eclipse-path-primary" disabled={eclipsePathLoading} onClick={() => void loadEclipsePathForCurrentTime()}>{eclipsePathLoading ? 'CALCULATING…' : 'RECALCULATE FOR SIMULATION DATE'}</button>
+              </section>
+              <section className="eclipse-path-actions">
+                <h3>CESIUM GLOBE OVERLAY</h3>
+                <button type="button" className="eclipse-path-toggle" onClick={() => void applyEclipsePathToGlobe(!showEclipsePathOnGlobe)} disabled={!eclipsePathData?.features.length}>{showEclipsePathOnGlobe ? 'REMOVE BAND FROM 3D GLOBE' : 'SHOW BAND ON 3D GLOBE'}</button>
+                <p>The corridor is loaded as a dedicated GeoJSON data source and clamped to the Cesium terrain surface.</p>
+              </section>
+            </div>
+            <footer className="eclipse-path-footer">
+              <div className="eclipse-path-status" role="status">{eclipsePathError || (eclipsePathData?.features.length ? `ECLIPSE TYPE: ${String(eclipsePathData.properties?.eclipse_type ?? 'CENTRAL').toUpperCase()} · ${String(eclipsePathData.properties?.points ?? '—')} PATH SAMPLES` : 'Choose a simulation date with a central solar eclipse.')}</div>
+              <div className="eclipse-path-footer-actions"><button type="button" onClick={() => setEclipsePathOpen(false)}>CLOSE</button></div>
+            </footer>
+          </div>
+        </section>
+      )}
+
       {settingsOpen && (
         <section className="simulator-settings-overlay" role="dialog" aria-modal="true" aria-label="Settings and performance">
           <div className="simulator-settings-window">

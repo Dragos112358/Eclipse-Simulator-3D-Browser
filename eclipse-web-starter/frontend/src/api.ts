@@ -28,8 +28,21 @@ export type EclipseResult = {
 
 export type FeatureCollection = {
   type: 'FeatureCollection';
-  features: Array<{ type: string; geometry: { type: string; coordinates: number[][] }; properties: Record<string, unknown> }>;
+  features: Array<{ type: string; geometry: { type: string; coordinates: number[][] | number[][][] }; properties: Record<string, unknown> }>;
   properties?: Record<string, unknown>;
+};
+
+export type EclipsePathResponse = FeatureCollection & {
+  properties?: {
+    message?: string;
+    eclipse_type?: 'total' | 'annular' | 'partial' | 'none' | string;
+    maximum_tt_jd?: number;
+    points?: number;
+    source_function?: string;
+    band_width_km_min?: number;
+    band_width_km_max?: number;
+    [key: string]: unknown;
+  };
 };
 
 const API_BASE = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '');
@@ -44,8 +57,9 @@ async function postJson<T>(path: string, payload: unknown): Promise<T> {
 }
 
 export const calculateLocal = (payload: EclipsePayload) => postJson<EclipseResult>('/api/v1/eclipse/local', payload);
+// ECLIPSE_PATH_MAP_V1
 export const calculatePath = (payload: Pick<EclipsePayload, 'date' | 'hour' | 'minute' | 'second'>) =>
-  postJson<FeatureCollection>('/api/v1/eclipse/path', payload);
+  postJson<EclipsePathResponse>('/api/v1/eclipse/path', payload);
 
 export type LocationSearchResult = {
   city: string;

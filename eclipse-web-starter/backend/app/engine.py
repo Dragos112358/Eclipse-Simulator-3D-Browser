@@ -276,14 +276,15 @@ class EclipseEngine:
 
     def calculate_path(self, *, year: int, month: int, day: int,
                        hour: int = 12, minute: int = 0, second: float = 0.0) -> dict[str, Any]:
+        # Return the original Skyfield centreline plus a WGS84 ground corridor.
+        import math
         m = self._get_module()
         with self._lock:
             t = m.build_tt_time(year, month, day, hour, minute, second)
             m.global_best_jd = None
-            # Use the exact same daily maximum search as update_global_eclipse_path,
-            # but keep it request-local (avoid the old server's day cache globals).
-            margin_days = 0.5
-            curr, end = t.tt - margin_days, t.tt + margin_days
+
+            # Search the complete UTC date for the geometric maximum.
+            curr, end = t.tt - 0.5, t.tt + 0.5
             best_jd, min_sep = curr, float("inf")
             while curr <= end:
                 trial = m.ts.tt_jd(curr)
@@ -292,41 +293,141 @@ class EclipseEngine:
                 ).degrees
                 if sep < min_sep:
                     min_sep, best_jd = sep, curr
-                curr += 5.0 / 1440.0
+                curr += 2.0 / 1440.0
+
             if min_sep >= 1.5:
-                return {"type": "FeatureCollection", "features": [], "properties": {"message": "No central shadow path found for this date."}}
+                return {
+                    "type": "FeatureCollection", "features": [],
+                    "properties": {"message": "No central solar eclipse path intersects Earth on this date.",
+                                   "eclipse_type": "none", "maximum_tt_jd": float(best_jd)},
+                }
+
+            # Find the interval used by the original path solver.
             m.global_best_jd = best_jd
             limit_deg = 1.5
-            t_s, t_e = best_jd, best_jd
-            while t_s > best_jd - 0.25:
-                trial = m.ts.tt_jd(t_s)
+            t_start = t_end = best_jd
+            while t_start > best_jd - 0.25:
+                trial = m.ts.tt_jd(t_start)
                 sep = m.earth.at(trial).observe(m.sun).apparent().separation_from(
-                    m.earth.at(trial).observe(m.moon).apparent()
-                ).degrees
+                    m.earth.at(trial).observe(m.moon).apparent()).degrees
                 if sep > limit_deg:
                     break
-                t_s -= 0.1 / 1440.0
-            while t_e < best_jd + 0.25:
-                trial = m.ts.tt_jd(t_e)
+                t_start -= 0.1 / 1440.0
+            while t_end < best_jd + 0.25:
+                trial = m.ts.tt_jd(t_end)
                 sep = m.earth.at(trial).observe(m.sun).apparent().separation_from(
-                    m.earth.at(trial).observe(m.moon).apparent()
-                ).degrees
+                    m.earth.at(trial).observe(m.moon).apparent()).degrees
                 if sep > limit_deg:
                     break
-                t_e += 1.0 / 1440.0
-            points = m.calculate_path_for_udp(t_s, t_e)
-            if not points:
-                return {"type": "FeatureCollection", "features": [], "properties": {"message": "No central path intersects the Earth."}}
-            coordinates = [[float(p[0]), float(p[1])] for p in points]
-            # Close a path strip using local geodesic offsets from the centreline.
-            # This is only a display corridor; the centreline and widths come from
-            # calculate_path_for_udp in the original repository.
+                t_end += 1.0 / 1440.0
+
+            points = m.calculate_path_for_udp(t_start, t_end)
+            if len(points) < 3:
+                return {
+                    "type": "FeatureCollection", "features": [],
+                    "properties": {"message": "The eclipse has no central path on the Earth.",
+                                   "eclipse_type": "partial", "maximum_tt_jd": float(best_jd)},
+                }
+
+            # Distinguish total and annular path at the geometric maximum.
+            maximum_time = m.ts.tt_jd(best_jd)
+            sun_apparent = m.earth.at(maximum_time).observe(m.sun).apparent()
+            moon_apparent = m.earth.at(maximum_time).observe(m.moon).apparent()
+            sun_distance_km = float(sun_apparent.distance().km)
+            moon_distance_km = float(moon_apparent.distance().km)
+            sun_radius_km = float(getattr(m, "RADIUS_SUN_KM", 696000.0))
+            moon_radius_km = float(getattr(m, "RADIUS_MOON_VISUAL", getattr(m, "RADIUS_MOON_XAVIER", 1737.93)))
+            sun_radius_deg = math.degrees(math.asin(min(1.0, sun_radius_km / sun_distance_km)))
+            moon_radius_deg = math.degrees(math.asin(min(1.0, moon_radius_km / moon_distance_km)))
+            separation_deg = float(sun_apparent.separation_from(moon_apparent).degrees)
+            is_central = separation_deg <= abs(moon_radius_deg - sun_radius_deg) + 1e-6
+            eclipse_type = "total" if is_central and moon_radius_deg >= sun_radius_deg else "annular" if is_central else "partial"
+            if eclipse_type not in ("total", "annular"):
+                return {
+                    "type": "FeatureCollection", "features": [],
+                    "properties": {"message": "This date has no totality/annularity central band.",
+                                   "eclipse_type": eclipse_type, "maximum_tt_jd": float(best_jd)},
+                }
+
+            # Vincenty direct: offset the central axis by half the local path width.
+            # This creates an actual geodetic polygon suitable for Cesium terrain clamping.
+            a = 6378137.0
+            flattening = 1.0 / 298.257223563
+            b = (1.0 - flattening) * a
+
+            def direct(lat_deg: float, lon_deg: float, bearing_deg: float, distance_m: float) -> list[float]:
+                alpha1 = math.radians(bearing_deg)
+                phi1 = math.radians(lat_deg)
+                tan_u1 = (1.0 - flattening) * math.tan(phi1)
+                cos_u1 = 1.0 / math.sqrt(1.0 + tan_u1 * tan_u1)
+                sin_u1 = tan_u1 * cos_u1
+                sigma1 = math.atan2(tan_u1, math.cos(alpha1))
+                sin_alpha = cos_u1 * math.sin(alpha1)
+                cos_sq_alpha = 1.0 - sin_alpha * sin_alpha
+                u_sq = cos_sq_alpha * (a*a - b*b) / (b*b)
+                coeff_a = 1.0 + u_sq/16384.0*(4096.0 + u_sq*(-768.0 + u_sq*(320.0 - 175.0*u_sq)))
+                coeff_b = u_sq/1024.0*(256.0 + u_sq*(-128.0 + u_sq*(74.0 - 47.0*u_sq)))
+                sigma = distance_m / (b * coeff_a)
+                for _ in range(100):
+                    two_sigma_m = 2.0*sigma1 + sigma
+                    sin_sigma, cos_sigma = math.sin(sigma), math.cos(sigma)
+                    cos_two_sigma_m = math.cos(two_sigma_m)
+                    delta_sigma = coeff_b*sin_sigma*(cos_two_sigma_m + coeff_b/4.0*(
+                        cos_sigma*(-1.0 + 2.0*cos_two_sigma_m*cos_two_sigma_m) -
+                        coeff_b/6.0*cos_two_sigma_m*(-3.0 + 4.0*sin_sigma*sin_sigma)*(-3.0 + 4.0*cos_two_sigma_m*cos_two_sigma_m)))
+                    next_sigma = distance_m/(b*coeff_a) + delta_sigma
+                    if abs(next_sigma - sigma) < 1e-12:
+                        sigma = next_sigma
+                        break
+                    sigma = next_sigma
+                sin_sigma, cos_sigma = math.sin(sigma), math.cos(sigma)
+                two_sigma_m = 2.0*sigma1 + sigma
+                tmp = sin_u1*sin_sigma - cos_u1*cos_sigma*math.cos(alpha1)
+                phi2 = math.atan2(
+                    sin_u1*cos_sigma + cos_u1*sin_sigma*math.cos(alpha1),
+                    (1.0-flattening)*math.sqrt(sin_alpha*sin_alpha + tmp*tmp),
+                )
+                lam = math.atan2(
+                    sin_sigma*math.sin(alpha1),
+                    cos_u1*cos_sigma - sin_u1*sin_sigma*math.cos(alpha1),
+                )
+                coeff_c = flattening/16.0*cos_sq_alpha*(4.0 + flattening*(4.0 - 3.0*cos_sq_alpha))
+                longitude_delta = lam - (1.0-coeff_c)*flattening*sin_alpha*(
+                    sigma + coeff_c*sin_sigma*(math.cos(two_sigma_m) + coeff_c*cos_sigma*(-1.0 + 2.0*math.cos(two_sigma_m)**2)))
+                lon2 = (math.degrees(math.radians(lon_deg) + longitude_delta) + 180.0) % 360.0 - 180.0
+                return [lon2, math.degrees(phi2)]
+
+            centreline = [[float(point[0]), float(point[1])] for point in points]
+            widths_km = [max(0.0, float(point[2])) for point in points]
+            left_edge: list[list[float]] = []
+            right_edge: list[list[float]] = []
+            for index, (longitude, latitude) in enumerate(centreline):
+                previous = centreline[max(0, index - 1)]
+                following = centreline[min(len(centreline) - 1, index + 1)]
+                lat0, lat1 = math.radians(previous[1]), math.radians(following[1])
+                delta_lon = math.radians((following[0] - previous[0] + 180.0) % 360.0 - 180.0)
+                east = math.cos((lat0 + lat1) / 2.0) * delta_lon
+                north = lat1 - lat0
+                bearing = math.degrees(math.atan2(east, north))
+                half_width_m = min(widths_km[index] * 500.0, 500000.0)
+                left_edge.append(direct(latitude, longitude, bearing - 90.0, half_width_m))
+                right_edge.append(direct(latitude, longitude, bearing + 90.0, half_width_m))
+
+            ring = left_edge + list(reversed(right_edge))
+            ring.append(ring[0])
+            features = [
+                {"type": "Feature", "geometry": {"type": "Polygon", "coordinates": [ring]},
+                 "properties": {"kind": "central_shadow_band", "eclipse_type": eclipse_type,
+                                "width_km": widths_km}},
+                {"type": "Feature", "geometry": {"type": "LineString", "coordinates": centreline},
+                 "properties": {"kind": "central_shadow_axis", "eclipse_type": eclipse_type,
+                                "width_km": widths_km}},
+            ]
             return {
-                "type": "FeatureCollection",
-                "features": [{"type": "Feature", "geometry": {"type": "LineString", "coordinates": coordinates},
-                               "properties": {"width_km": [float(p[2]) for p in points], "kind": "central_shadow_axis"}}],
-                "properties": {"maximum_tt_jd": float(best_jd), "points": len(points),
-                               "source_function": "calculate_path_for_udp"},
+                "type": "FeatureCollection", "features": features,
+                "properties": {"eclipse_type": eclipse_type, "maximum_tt_jd": float(best_jd),
+                               "points": len(points), "source_function": "calculate_path_for_udp",
+                               "band_width_km_min": min(widths_km), "band_width_km_max": max(widths_km)},
             }
 
 
