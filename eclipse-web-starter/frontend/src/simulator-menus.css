@@ -614,3 +614,50 @@
   .camera-perspective-option { min-height: 65px; padding: 8px 10px; }
   .camera-perspectives-footer { font-size: 6px; }
 }
+
+
+/* LIVE_ASTRONOMICAL_TELEMETRY_V1 — Unreal-inspired floating telemetry. */
+.astronomical-telemetry-panel {
+  position: absolute;
+  z-index: 24;
+  top: 50%;
+  right: 18px;
+  width: min(390px, calc(100vw - 28px));
+  max-height: min(72vh, 590px);
+  overflow: auto;
+  transform: translateY(-50%);
+  padding: 14px 15px 12px;
+  border: 1px solid rgba(112, 218, 222, .34);
+  border-radius: 3px;
+  background: rgba(15, 35, 51, .93);
+  color: #e8f2f5;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, .38), inset 0 1px 0 rgba(255,255,255,.06);
+  backdrop-filter: blur(12px);
+  font-family: 'DM Sans', sans-serif;
+  scrollbar-width: thin;
+  scrollbar-color: #477889 rgba(0,0,0,.12);
+}
+.astronomical-telemetry-header { display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:34px; }
+.astronomical-telemetry-kicker { color:#73d8d1; font:800 7px var(--mono,monospace); letter-spacing:.16em; }
+.astronomical-telemetry-header h2 { margin:4px 0 0; color:#8ff0dc; font:800 13px 'DM Sans',sans-serif; letter-spacing:.045em; }
+.astronomical-telemetry-close { width:42px; min-width:42px; height:37px; border:1px solid #e34f4f; border-radius:3px; background:#c90e16; color:white; font:900 25px/1 Arial,sans-serif; cursor:pointer; }
+.astronomical-telemetry-close:hover { background:#e3262d; }
+.astronomical-telemetry-rule { height:3px; margin:11px 0 13px; background:linear-gradient(90deg,#56cfc5,#3d8e9b 78%,rgba(61,142,155,.12)); }
+.astronomical-telemetry-target { display:flex; flex-direction:column; gap:3px; padding:2px 4px 12px; border-bottom:1px solid rgba(166,198,211,.13); }
+.astronomical-telemetry-target span { color:#7f9baa; font:800 7px var(--mono,monospace); letter-spacing:.13em; }
+.astronomical-telemetry-target strong { color:#f5fbff; font:800 19px 'Space Grotesk','DM Sans',sans-serif; letter-spacing:.035em; }
+.astronomical-telemetry-target small { color:#80dcd1; font:700 8px var(--mono,monospace); letter-spacing:.045em; }
+.astronomical-telemetry-grid { display:flex; flex-direction:column; gap:0; padding:7px 2px 4px; }
+.astronomical-telemetry-grid > div { min-height:31px; display:flex; align-items:center; justify-content:space-between; gap:12px; padding:5px 3px; border-bottom:1px solid rgba(166,198,211,.10); }
+.astronomical-telemetry-grid > div span { color:#aabdc7; font:500 10px 'DM Sans',sans-serif; }
+.astronomical-telemetry-grid > div strong { color:#f4f8fa; text-align:right; font:700 10px 'DM Sans',sans-serif; font-variant-numeric:tabular-nums; }
+.astronomical-telemetry-footnote { padding:9px 3px 1px; color:#648494; font:700 6px var(--mono,monospace); letter-spacing:.12em; }
+.astronomical-telemetry-empty { min-height:220px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:9px; text-align:center; }
+.astronomical-telemetry-orbit-icon { color:#70ddd5; font:normal 45px/1 Arial,sans-serif; text-shadow:0 0 18px rgba(112,221,213,.3); }
+.astronomical-telemetry-empty strong { color:#e4f7f8; font:800 11px var(--mono,monospace); letter-spacing:.1em; }
+.astronomical-telemetry-empty p { max-width:280px; margin:0; color:#87a5b4; font:8px/1.5 var(--mono,monospace); }
+.astronomical-telemetry-empty small { max-width:290px; color:#628292; font:7px/1.6 var(--mono,monospace); }
+@media (max-width: 700px) {
+  .astronomical-telemetry-panel { top:auto; right:8px; bottom:54px; width:min(340px,calc(100vw - 16px)); max-height:50vh; transform:none; padding:10px; }
+  .astronomical-telemetry-grid > div { min-height:28px; }
+}

@@ -46,6 +46,7 @@ import { PLANET_TEXTURES, SATURN_RINGS_TEXTURE } from './celestial-textures';
 // CAMERA_PERSPECTIVES_WSL_PATCH_V1
 // CAMERA_ORBIT_DYNAMICS_V2
 // ORBITAL_MOUSE_LOOK_NADIR_V1
+// LIVE_ASTRONOMICAL_TELEMETRY_V1
 type CameraMode = 'ground' | 'overhead' | 'fpv' | 'orbit' | 'leo' | 'geo';
 type DroneState = {
   longitude: number;
@@ -389,6 +390,120 @@ function makeDroneIcon(): string {
 }
 
 const DRONE_ICON = makeDroneIcon();
+
+
+type AstronomicalTelemetry = {
+  name: string;
+  classification: string;
+  distanceKm: number;
+  distanceAu: number;
+  lightMinutes: number;
+  angularDiameterDeg: number;
+  angularDiameterArcsec: number;
+  magnitude: number | null;
+  altitudeDeg: number;
+  azimuthDeg: number;
+  illuminationPercent: number;
+  elongationDeg: number;
+  phaseName: string;
+  radiusKm: number;
+};
+
+const ASTRONOMICAL_RADII_KM: Record<string, number> = {
+  Sun: 696340, Moon: 1737.4, Mercury: 2439.7, Venus: 6051.8,
+  Mars: 3389.5, Jupiter: 71492, Saturn: 58232, Uranus: 25362, Neptune: 24622,
+};
+const ASTRONOMICAL_V10_MAGNITUDES: Record<string, number> = {
+  Mercury: -0.60, Venus: -4.40, Mars: -1.52, Jupiter: -9.40,
+  Saturn: -8.88, Uranus: -7.19, Neptune: -6.87,
+};
+const ASTRONOMICAL_NAMES: Record<string, string> = {
+  Sun: 'SUN', Moon: 'MOON', Mercury: 'MERCURY', Venus: 'VENUS', Mars: 'MARS',
+  Jupiter: 'JUPITER', Saturn: 'SATURN', Uranus: 'URANUS', Neptune: 'NEPTUNE',
+};
+
+function formatAstronomicalDistance(distanceKm: number): string {
+  if (distanceKm >= 1e9) return `${(distanceKm / 1e9).toFixed(3)} billion km`;
+  if (distanceKm >= 1e6) return `${(distanceKm / 1e6).toFixed(3)} million km`;
+  return `${Math.round(distanceKm).toLocaleString()} km`;
+}
+
+function buildAstronomicalTelemetry(
+  name: string,
+  bodies: Record<string, CelestialBodyPosition>,
+  sunCoveragePercent: number,
+): AstronomicalTelemetry | null {
+  const body = bodies[name];
+  const sun = bodies.Sun;
+  if (!body) return null;
+  const radiusKm = ASTRONOMICAL_RADII_KM[name] ?? body.physical_radius_km;
+  const distanceKm = body.distance_km;
+  const angularDiameterDeg = body.angular_diameter_deg;
+  const angularDiameterArcsec = body.angular_diameter_arcsec;
+  const AU_KM = 149597870.7;
+  const sunDistanceKm = sun?.distance_km ?? AU_KM;
+  const separationCos = sun && body
+    ? clamp(
+        body.direction_enu[0] * sun.direction_enu[0] +
+        body.direction_enu[1] * sun.direction_enu[1] +
+        body.direction_enu[2] * sun.direction_enu[2], -1, 1,
+      )
+    : 1;
+  const elongationDeg = CesiumMath.toDegrees(Math.acos(separationCos));
+  const observerToSunKm = sunDistanceKm;
+  const observerToBodyKm = distanceKm;
+  const sunBodyDistanceKm = Math.sqrt(Math.max(0,
+    observerToSunKm ** 2 + observerToBodyKm ** 2 - 2 * observerToSunKm * observerToBodyKm * separationCos,
+  ));
+  let illumination = 100;
+  let magnitude: number | null = null;
+  let phaseName = 'FULL PHASE';
+
+  if (name === 'Sun') {
+    const coverage = clamp(sunCoveragePercent, 0, 100);
+    const flux = Math.max(1 - coverage / 100, 0.00001);
+    magnitude = -26.74 - 2.5 * Math.log10(flux);
+    phaseName = coverage > 0 ? `ECLIPSE · ${coverage.toFixed(2)}% COVERED` : 'G2V MAIN-SEQUENCE STAR';
+  } else {
+    const phaseCos = name === 'Moon' ? separationCos :
+      (observerToBodyKm ** 2 + sunBodyDistanceKm ** 2 - observerToSunKm ** 2) /
+      Math.max(2 * observerToBodyKm * sunBodyDistanceKm, 1e-12);
+    illumination = name === 'Moon'
+      ? clamp((1 - separationCos) * 50, 0, 100)
+      : clamp((1 + phaseCos) * 50, 0, 100);
+    if (name === 'Moon') {
+      const phaseFlux = Math.max((1 - separationCos) / 2, 0.001);
+      magnitude = -12.74 + 5 * Math.log10(distanceKm / 384400) - 2.5 * Math.log10(phaseFlux);
+    } else {
+      const v10 = ASTRONOMICAL_V10_MAGNITUDES[name];
+      if (Number.isFinite(v10)) {
+        const deltaAu = distanceKm / AU_KM;
+        const rAu = sunBodyDistanceKm / AU_KM;
+        magnitude = v10 + 5 * Math.log10(Math.max(deltaAu * rAu, 1e-12));
+      }
+    }
+    phaseName = illumination >= 99 ? 'FULL / NEAR FULL' : illumination <= 1 ? 'NEW / NEAR NEW' :
+      illumination < 50 ? 'CRESCENT / GIBBOUS' : 'GIBBOUS / CRESCENT';
+  }
+
+  return {
+    name,
+    classification: name === 'Sun' ? 'G2V STAR' : name === 'Moon' ? 'NATURAL SATELLITE' : 'PLANET',
+    distanceKm,
+    distanceAu: distanceKm / AU_KM,
+    lightMinutes: distanceKm * 1000 / 299792458 / 60,
+    angularDiameterDeg,
+    angularDiameterArcsec,
+    magnitude,
+    altitudeDeg: body.altitude_deg,
+    azimuthDeg: body.azimuth_deg,
+    illuminationPercent: illumination,
+    elongationDeg,
+    phaseName,
+    radiusKm,
+  };
+}
+
 
 type MainMenuEntry = { id: string; label: string; icon: string };
 const MAIN_MENU_ENTRIES: MainMenuEntry[] = [
@@ -740,6 +855,11 @@ export default function App() {
   const [opticsMessage, setOpticsMessage] = useState('');
   const [opticsError, setOpticsError] = useState('');
   const [opticsBodyInfo, setOpticsBodyInfo] = useState<CelestialBodyPosition | null>(null);
+  const [astronomicalTelemetryOpen, setAstronomicalTelemetryOpen] = useState(false);
+  const [astronomicalTelemetryBody, setAstronomicalTelemetryBody] = useState<AstronomicalTelemetry | null>(null);
+  const [astronomicalTelemetryStatus, setAstronomicalTelemetryStatus] = useState('CLICK A PLANET, THE SUN OR THE MOON');
+  const astronomicalTelemetryOpenRef = useRef(false);
+  const astronomicalTelemetryTargetRef = useRef<string | null>(null);
   const [localCircumstancesOpen, setLocalCircumstancesOpen] = useState(false);
   const [localCircumstancesLoading, setLocalCircumstancesLoading] = useState(false);
   const [localCircumstancesError, setLocalCircumstancesError] = useState('');
@@ -1192,6 +1312,23 @@ export default function App() {
     }
     if (entry.id === 'camera') {
       setCameraPerspectivesOpen(true);
+      setMainMenuOpen(false);
+      setEclipsePanelOpen(false);
+      setEclipseCalculatorOpen(false);
+      setLocationPlacementOpen(false);
+      setTimeControlOpen(false);
+      setOpticsOpen(false);
+      opticsOpenRef.current = false;
+      setLocalCircumstancesOpen(false);
+      return;
+    }
+
+    if (entry.id === 'live') {
+      astronomicalTelemetryOpenRef.current = true;
+      setAstronomicalTelemetryOpen(true);
+      if (!astronomicalTelemetryTargetRef.current) {
+        setAstronomicalTelemetryStatus('CLICK A PLANET, THE SUN OR THE MOON');
+      }
       setMainMenuOpen(false);
       setEclipsePanelOpen(false);
       setEclipseCalculatorOpen(false);
@@ -1779,7 +1916,7 @@ export default function App() {
       onPointerDown = (event) => {
         if (event.button !== 0) return;
         if ((event.target as HTMLElement | null)?.closest(
-          '.top-controls-row, .toolbar, .main-menu-panel, .eclipse-panel, .zoom-controls, .optics-panel, .time-control-panel, .video-export-panel, .local-circumstances-panel, .location-placement-panel, .flight-hud, .compass-widget, .bottom-hints, .scene-status, .scene-notice, .brand-lockup'
+          '.top-controls-row, .toolbar, .main-menu-panel, .eclipse-panel, .zoom-controls, .optics-panel, .astronomical-telemetry-panel, .time-control-panel, .video-export-panel, .local-circumstances-panel, .location-placement-panel, .flight-hud, .compass-widget, .bottom-hints, .scene-status, .scene-notice, .brand-lockup'
         )) return;
 
         if (opticsModeRef.current && opticsTargetRef.current !== 'Free (None)') {
@@ -1824,8 +1961,62 @@ export default function App() {
       };
       host.addEventListener('wheel', onWheel, { passive: false });
 
+      const pickAstronomicalBody = (screenPosition: Cartesian2): string | null => {
+        const current = activeViewer();
+        if (!current) return null;
+        const bodies = celestialPositionsRef.current;
+        const ray = current.camera.getPickRay(screenPosition);
+        if (!ray) return null;
+        const direction = Cartesian3.normalize(ray.direction, new Cartesian3());
+        const clickFrustum = current.camera.frustum;
+        const clickFovDegrees = 'fov' in clickFrustum && typeof clickFrustum.fov === 'number'
+          ? CesiumMath.toDegrees(clickFrustum.fov)
+          : 90;
+        const minimumScreenAngleDeg = clickFovDegrees / Math.max(1, current.canvas.clientHeight) * 10;
+        let best: { name: string; tier: number; angle: number; distance: number; radius: number } | null = null;
+        for (const [name, body] of Object.entries(bodies)) {
+          if (!(name in ASTRONOMICAL_RADII_KM)) continue;
+          const renderPosition = celestialRenderPositionsRef.current[name];
+          if (!renderPosition) continue;
+          const cameraToBody = Cartesian3.subtract(renderPosition, current.camera.positionWC, new Cartesian3());
+          const distance = Cartesian3.magnitude(cameraToBody);
+          if (!(distance > 0)) continue;
+          Cartesian3.divideByScalar(cameraToBody, distance, cameraToBody);
+          const angle = CesiumMath.toDegrees(Math.acos(clamp(Cartesian3.dot(direction, cameraToBody), -1, 1)));
+          const physicalRadiusDeg = Math.atan2(body.physical_radius_km, Math.max(body.distance_km, 1)) * CesiumMath.DEGREES_PER_RADIAN;
+          const effectiveRadiusDeg = Math.max(physicalRadiusDeg, minimumScreenAngleDeg);
+          if (angle > effectiveRadiusDeg) continue;
+          const tier = angle <= physicalRadiusDeg ? 1 : 2;
+          const candidate = { name, tier, angle, distance, radius: body.physical_radius_km };
+          if (!best || tier < best.tier || (tier === best.tier && (tier === 1
+            ? distance < best.distance
+            : angle < best.angle - 0.0001 || (Math.abs(angle - best.angle) <= 0.0001 && candidate.radius < best.radius)))) {
+            best = candidate;
+          }
+        }
+        return best?.name ?? null;
+      };
+
+      const selectAstronomicalBody = (name: string) => {
+        const body = buildAstronomicalTelemetry(name, celestialPositionsRef.current, 0);
+        if (!body) {
+          setAstronomicalTelemetryStatus(`Waiting for DE440 ephemeris data for ${name}…`);
+          return;
+        }
+        astronomicalTelemetryTargetRef.current = name;
+        setAstronomicalTelemetryBody(body);
+        setAstronomicalTelemetryStatus('LIVE EPHEMERIS · SKYFIELD / JPL DE440');
+        astronomicalTelemetryOpenRef.current = true;
+        setAstronomicalTelemetryOpen(true);
+      };
+
       clickHandler = new ScreenSpaceEventHandler(viewer.scene.canvas);
       clickHandler.setInputAction((movement: { position: Cartesian2 }) => {
+        const astronomicalHit = pickAstronomicalBody(movement.position);
+        if (astronomicalHit) {
+          selectAstronomicalBody(astronomicalHit);
+          return;
+        }
         if (cameraModeRef.current !== 'overhead') return;
         const current = activeViewer();
         const state = droneStateRef.current;
@@ -2915,6 +3106,14 @@ export default function App() {
           frustum.far = Math.max(75_000_000, maximumDistanceM * 1.08);
         }
 
+        if (astronomicalTelemetryOpenRef.current) {
+          const selectedTelemetryName = astronomicalTelemetryTargetRef.current;
+          if (selectedTelemetryName) {
+            const liveTelemetry = buildAstronomicalTelemetry(selectedTelemetryName, sample.bodies, 0);
+            if (liveTelemetry) setAstronomicalTelemetryBody(liveTelemetry);
+          }
+        }
+
         const selectedTarget = opticsTargetRef.current;
         if (opticsOpenRef.current && selectedTarget !== 'Free (None)') {
           const uiNow = performance.now();
@@ -3998,6 +4197,48 @@ export default function App() {
       <div className="scene-status"><span>{imageryStatus}</span><i/> <span>{terrainStatus}</span>{cloudsVisible && <><i/><span>NASA VIIRS TRUE-COLOUR · DAILY</span></>}</div>
 
       {mapNotice && <div className="scene-notice" role="status">{mapNotice}</div>}
+
+
+      {astronomicalTelemetryOpen && (
+        <aside className="astronomical-telemetry-panel" role="dialog" aria-label="Astronomical telemetry" aria-live="polite">
+          <header className="astronomical-telemetry-header">
+            <div>
+              <span className="astronomical-telemetry-kicker">LIVE CELESTIAL TRACKING</span>
+              <h2>ASTRONOMICAL TELEMETRY</h2>
+            </div>
+            <button type="button" className="astronomical-telemetry-close" onClick={() => { astronomicalTelemetryOpenRef.current = false; setAstronomicalTelemetryOpen(false); }} aria-label="Close astronomical telemetry">×</button>
+          </header>
+          <div className="astronomical-telemetry-rule" />
+          {astronomicalTelemetryBody ? (
+            <>
+              <div className="astronomical-telemetry-target">
+                <span>TARGET SELECTED</span>
+                <strong>{ASTRONOMICAL_NAMES[astronomicalTelemetryBody.name] ?? astronomicalTelemetryBody.name.toUpperCase()}</strong>
+                <small>{astronomicalTelemetryBody.classification} · {astronomicalTelemetryBody.phaseName}</small>
+              </div>
+              <div className="astronomical-telemetry-grid">
+                <div><span>Distance</span><strong>{formatAstronomicalDistance(astronomicalTelemetryBody.distanceKm)}</strong></div>
+                <div><span>Distance (AU)</span><strong>{astronomicalTelemetryBody.distanceAu.toFixed(3)} AU</strong></div>
+                <div><span>Light Time</span><strong>{astronomicalTelemetryBody.lightMinutes < 1 ? `${(astronomicalTelemetryBody.lightMinutes * 60).toFixed(2)} sec` : `${astronomicalTelemetryBody.lightMinutes.toFixed(2)} min`}</strong></div>
+                <div><span>Angular Size</span><strong>{astronomicalTelemetryBody.angularDiameterArcsec >= 3600 ? `${astronomicalTelemetryBody.angularDiameterDeg.toFixed(4)}°` : `${astronomicalTelemetryBody.angularDiameterArcsec.toFixed(2)} arcsec`}</strong></div>
+                <div><span>Magnitude</span><strong>{astronomicalTelemetryBody.magnitude === null ? '—' : astronomicalTelemetryBody.magnitude.toFixed(2)}</strong></div>
+                <div><span>Altitude / Azimuth</span><strong>Alt: {astronomicalTelemetryBody.altitudeDeg.toFixed(1)}° / Az: {astronomicalTelemetryBody.azimuthDeg.toFixed(1)}°</strong></div>
+                <div><span>Disc Illumination</span><strong>{astronomicalTelemetryBody.illuminationPercent.toFixed(1)}%</strong></div>
+                <div><span>Solar Elongation</span><strong>{astronomicalTelemetryBody.elongationDeg.toFixed(1)}°</strong></div>
+                <div><span>Physical Radius</span><strong>{astronomicalTelemetryBody.radiusKm.toLocaleString()} km</strong></div>
+              </div>
+              <footer className="astronomical-telemetry-footnote">APPARENT TOPOCENTRIC POSITION · JPL DE440</footer>
+            </>
+          ) : (
+            <div className="astronomical-telemetry-empty">
+              <span className="astronomical-telemetry-orbit-icon">◎</span>
+              <strong>SELECT A CELESTIAL BODY</strong>
+              <p>{astronomicalTelemetryStatus}</p>
+              <small>Sun · Moon · Mercury · Venus · Mars · Jupiter · Saturn · Uranus · Neptune</small>
+            </div>
+          )}
+        </aside>
+      )}
 
       {opticsOpen && (
         <aside className="optics-panel" role="dialog" aria-label="Optics and telescope">
