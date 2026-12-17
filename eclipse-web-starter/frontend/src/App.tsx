@@ -41,6 +41,7 @@ import { EclipseCatalog } from './components/eclipse-catalog/EclipseCatalog';
 import { LocationPlacement } from './components/location-placement/LocationPlacement';
 import type { EclipseCatalogEvent, EclipseCityRow } from './components/eclipse-catalog/types';
 import './simulator-menus.css';
+import './simulator-settings.css';
 import { PLANET_TEXTURES, SATURN_RINGS_TEXTURE } from './celestial-textures';
 
 // CAMERA_PERSPECTIVES_WSL_PATCH_V1
@@ -104,6 +105,116 @@ const INITIAL_LONGITUDE = -0.88565;
 // The original Unreal pawn starts at the surface and uses acceleration, air drag,
 // a 100 m/s speed cap, mouse look and a spring-arm chase camera.
 const DRONE_START_REFERENCE_OFFSET_M = 3;
+
+// ECLIPSE_SIMULATOR_SETTINGS_V1
+// Preferences are stored in this browser only. Cesium Ion tokens are kept in
+// localStorage so the next page load can initialise Cesium with the same token.
+type SettingsQualityPreset = 'performance' | 'balanced' | 'quality' | 'ultra';
+type SettingsTerrainQuality = 'performance' | 'balanced' | 'quality' | 'ultra';
+type SettingsCloudQuality = 'off' | 'low' | 'balanced' | 'high';
+type SimulatorSettings = {
+  displayMode: 'windowed' | 'fullscreen';
+  qualityPreset: SettingsQualityPreset;
+  terrainQuality: SettingsTerrainQuality;
+  cacheTiles: 256 | 512 | 768 | 1024;
+  cloudQuality: SettingsCloudQuality;
+  cloudOpacity: number;
+  cloudsVisible: boolean;
+  fpsLimit: 30 | 40 | 60 | 0;
+  resolutionScale: number;
+  brightness: number;
+  enableLighting: boolean;
+  groundAtmosphere: boolean;
+  waterEffect: boolean;
+  showDrone: boolean;
+  hideUi: boolean;
+  mouseSensitivity: number;
+  defaultFov: number;
+  cesiumIonToken: string;
+  startLatitude: number;
+  startLongitude: number;
+  startAltitudeOffset: number;
+};
+
+const SIMULATOR_SETTINGS_STORAGE_KEY = 'eclipse-simulator-browser-settings-v1';
+const DEFAULT_SIMULATOR_SETTINGS: SimulatorSettings = {
+  displayMode: 'windowed',
+  qualityPreset: 'quality',
+  terrainQuality: 'quality',
+  cacheTiles: 768,
+  cloudQuality: 'high',
+  cloudOpacity: 0.72,
+  cloudsVisible: false,
+  fpsLimit: 60,
+  resolutionScale: 90,
+  brightness: 1,
+  enableLighting: true,
+  groundAtmosphere: true,
+  waterEffect: true,
+  showDrone: true,
+  hideUi: false,
+  mouseSensitivity: 1,
+  defaultFov: 90,
+  cesiumIonToken: '',
+  startLatitude: INITIAL_LATITUDE,
+  startLongitude: INITIAL_LONGITUDE,
+  startAltitudeOffset: DRONE_START_REFERENCE_OFFSET_M,
+};
+
+const QUALITY_PRESET_VALUES: Record<SettingsQualityPreset, Pick<SimulatorSettings,
+  'terrainQuality' | 'cacheTiles' | 'resolutionScale' | 'fpsLimit'>> = {
+  performance: { terrainQuality: 'performance', cacheTiles: 256, resolutionScale: 55, fpsLimit: 30 },
+  balanced: { terrainQuality: 'balanced', cacheTiles: 512, resolutionScale: 72, fpsLimit: 40 },
+  quality: { terrainQuality: 'quality', cacheTiles: 768, resolutionScale: 90, fpsLimit: 60 },
+  ultra: { terrainQuality: 'ultra', cacheTiles: 1024, resolutionScale: 100, fpsLimit: 60 },
+};
+
+function normalizeSimulatorSettings(input: Partial<SimulatorSettings> | null | undefined): SimulatorSettings {
+  const value = { ...DEFAULT_SIMULATOR_SETTINGS, ...(input ?? {}) } as SimulatorSettings;
+  const clampNumber = (raw: unknown, fallback: number, min: number, max: number) => {
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : fallback;
+  };
+  const allowed = <T extends string,>(raw: unknown, options: readonly T[], fallback: T): T =>
+    options.includes(raw as T) ? raw as T : fallback;
+  const cache = Number(value.cacheTiles);
+  const fps = Number(value.fpsLimit);
+  return {
+    displayMode: allowed(value.displayMode, ['windowed', 'fullscreen'] as const, DEFAULT_SIMULATOR_SETTINGS.displayMode),
+    qualityPreset: allowed(value.qualityPreset, ['performance', 'balanced', 'quality', 'ultra'] as const, DEFAULT_SIMULATOR_SETTINGS.qualityPreset),
+    terrainQuality: allowed(value.terrainQuality, ['performance', 'balanced', 'quality', 'ultra'] as const, DEFAULT_SIMULATOR_SETTINGS.terrainQuality),
+    cacheTiles: ([256, 512, 768, 1024].includes(cache) ? cache : DEFAULT_SIMULATOR_SETTINGS.cacheTiles) as SimulatorSettings['cacheTiles'],
+    cloudQuality: allowed(value.cloudQuality, ['off', 'low', 'balanced', 'high'] as const, DEFAULT_SIMULATOR_SETTINGS.cloudQuality),
+    cloudOpacity: clampNumber(value.cloudOpacity, DEFAULT_SIMULATOR_SETTINGS.cloudOpacity, 0.1, 1),
+    cloudsVisible: Boolean(value.cloudsVisible),
+    fpsLimit: ([0, 30, 40, 60].includes(fps) ? fps : DEFAULT_SIMULATOR_SETTINGS.fpsLimit) as SimulatorSettings['fpsLimit'],
+    resolutionScale: clampNumber(value.resolutionScale, DEFAULT_SIMULATOR_SETTINGS.resolutionScale, 50, 100),
+    brightness: clampNumber(value.brightness, DEFAULT_SIMULATOR_SETTINGS.brightness, 0.7, 1.5),
+    enableLighting: Boolean(value.enableLighting),
+    groundAtmosphere: Boolean(value.groundAtmosphere),
+    waterEffect: Boolean(value.waterEffect),
+    showDrone: Boolean(value.showDrone),
+    hideUi: Boolean(value.hideUi),
+    mouseSensitivity: clampNumber(value.mouseSensitivity, DEFAULT_SIMULATOR_SETTINGS.mouseSensitivity, 0.25, 2.5),
+    defaultFov: clampNumber(value.defaultFov, DEFAULT_SIMULATOR_SETTINGS.defaultFov, 35, 115),
+    cesiumIonToken: typeof value.cesiumIonToken === 'string' ? value.cesiumIonToken.trim() : '',
+    startLatitude: clampNumber(value.startLatitude, DEFAULT_SIMULATOR_SETTINGS.startLatitude, -89.9, 89.9),
+    startLongitude: clampNumber(value.startLongitude, DEFAULT_SIMULATOR_SETTINGS.startLongitude, -180, 180),
+    startAltitudeOffset: clampNumber(value.startAltitudeOffset, DEFAULT_SIMULATOR_SETTINGS.startAltitudeOffset, 0.6, 12000),
+  };
+}
+
+function loadSimulatorSettings(): SimulatorSettings {
+  if (typeof window === 'undefined') return DEFAULT_SIMULATOR_SETTINGS;
+  try {
+    const raw = window.localStorage.getItem(SIMULATOR_SETTINGS_STORAGE_KEY);
+    return raw ? normalizeSimulatorSettings(JSON.parse(raw) as Partial<SimulatorSettings>) : DEFAULT_SIMULATOR_SETTINGS;
+  } catch (error) {
+    console.warn('[Settings] Could not read saved browser settings; using defaults.', error);
+    return DEFAULT_SIMULATOR_SETTINGS;
+  }
+}
+
 const DRONE_MIN_REFERENCE_OFFSET_M = 0.6;
 const DRONE_MAX_REFERENCE_OFFSET_M = 12_000;
 const DRONE_ACCELERATION_MPS2 = 20;
@@ -276,7 +387,7 @@ async function sampleGroundHeight(
   return typeof height === 'number' && Number.isFinite(height) ? height : null;
 }
 
-function createNasaCloudImageryProvider(dateValue: string): WebMapServiceImageryProvider {
+function createNasaCloudImageryProvider(dateValue: string, maximumLevel = 9): WebMapServiceImageryProvider {
   return new WebMapServiceImageryProvider({
     url: 'https://gibs.earthdata.nasa.gov/wms/epsg3857/best/wms.cgi',
     layers: NASA_CLOUD_LAYER_ID,
@@ -291,7 +402,7 @@ function createNasaCloudImageryProvider(dateValue: string): WebMapServiceImagery
     tilingScheme: new WebMercatorTilingScheme(),
     tileWidth: 256,
     tileHeight: 256,
-    maximumLevel: 9,
+    maximumLevel,
     credit: new Credit('NASA GIBS · Suomi NPP / VIIRS true-colour daily imagery'),
   });
 }
@@ -774,7 +885,7 @@ export default function App() {
   const cloudSatelliteLayerRef = useRef<ImageryLayer | null>(null);
   const baseImageryLayersRef = useRef<ImageryLayer[]>([]);
   const cloudImageryDateRef = useRef('');
-  const setCloudImageryDateRef = useRef<((dateValue: string) => void) | null>(null);
+  const setCloudImageryDateRef = useRef<((dateValue: string, forceReload?: boolean) => void) | null>(null);
   const cloudsVisibleRef = useRef(false);
   const cameraModeRef = useRef<CameraMode>('ground');
   const orbitalMotionRef = useRef<OrbitalMotion | null>(null);
@@ -814,10 +925,21 @@ export default function App() {
   const videoExportHideDroneRef = useRef(false);
   const videoExportTimelapseLockRef = useRef(false);
 
+  const [simulatorSettings, setSimulatorSettings] = useState<SimulatorSettings>(() => loadSimulatorSettings());
+  const simulatorSettingsRef = useRef<SimulatorSettings>(simulatorSettings);
+  const mouseSensitivityRef = useRef(simulatorSettings.mouseSensitivity);
+  const settingsPickStartModeRef = useRef(false);
+  const lastSettingsMapPickRef = useRef<{ at: number; x: number; y: number } | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsDraft, setSettingsDraft] = useState<SimulatorSettings>(simulatorSettings);
+  const [settingsShowToken, setSettingsShowToken] = useState(false);
+  const [settingsMessage, setSettingsMessage] = useState('');
+  const [settingsPickMode, setSettingsPickMode] = useState(false);
+  const [settingsCreditsOpen, setSettingsCreditsOpen] = useState(false);
 
   const [date, setDate] = useState(INITIAL_DATE);
-  const [latitude, setLatitude] = useState(String(INITIAL_LATITUDE));
-  const [longitude, setLongitude] = useState(String(INITIAL_LONGITUDE));
+  const [latitude, setLatitude] = useState(String(simulatorSettings.startLatitude));
+  const [longitude, setLongitude] = useState(String(simulatorSettings.startLongitude));
   const [elevation, setElevation] = useState('227');
   const [hour, setHour] = useState(INITIAL_HOUR);
   const [minute, setMinute] = useState(INITIAL_MINUTE);
@@ -825,7 +947,7 @@ export default function App() {
 
   const [cameraMode, setCameraMode] = useState<CameraMode>('ground');
   const [cameraPerspectivesOpen, setCameraPerspectivesOpen] = useState(false);
-  const [cloudsVisible, setCloudsVisible] = useState(false);
+  const [cloudsVisible, setCloudsVisible] = useState(simulatorSettings.cloudsVisible && simulatorSettings.cloudQuality !== 'off');
   const [playing, setPlaying] = useState(false);
   const [eclipsePanelOpen, setEclipsePanelOpen] = useState(false);
   const [eclipseCalculatorOpen, setEclipseCalculatorOpen] = useState(false);
@@ -896,8 +1018,8 @@ export default function App() {
     speed: 0,
     verticalSpeed: 0,
     heading: 0,
-    latitude: INITIAL_LATITUDE,
-    longitude: INITIAL_LONGITUDE,
+    latitude: simulatorSettings.startLatitude,
+    longitude: simulatorSettings.startLongitude,
   });
 
   const [result, setResult] = useState<EclipseResult | null>(null);
@@ -1310,6 +1432,22 @@ export default function App() {
       openVideoExport();
       return;
     }
+    if (entry.id === 'settings') {
+      setSettingsDraft(simulatorSettingsRef.current);
+      setSettingsMessage('');
+      setSettingsCreditsOpen(false);
+      setEclipsePanelOpen(false);
+      setEclipseCalculatorOpen(false);
+      setLocationPlacementOpen(false);
+      setTimeControlOpen(false);
+      setOpticsOpen(false);
+      opticsOpenRef.current = false;
+      setLocalCircumstancesOpen(false);
+      setVideoExportOpen(false);
+      setCameraPerspectivesOpen(false);
+      setSettingsOpen(true);
+      return;
+    }
     if (entry.id === 'camera') {
       setCameraPerspectivesOpen(true);
       setMainMenuOpen(false);
@@ -1537,7 +1675,12 @@ export default function App() {
       setMapNotice('NASA satellite imagery is still initializing. Try again in a moment.');
       return;
     }
+    if (simulatorSettingsRef.current.cloudQuality === 'off') {
+      setMapNotice('NASA cloud imagery is disabled in Settings. Choose Low, Balanced or High to enable it.');
+      return;
+    }
     const next = !cloudsVisibleRef.current;
+    layer.alpha = simulatorSettingsRef.current.cloudOpacity;
     cloudsVisibleRef.current = next;
     layer.show = next;
     for (const baseLayer of baseImageryLayersRef.current) {
@@ -1601,6 +1744,10 @@ export default function App() {
     let onSceneRenderError: ((scene: unknown, error: unknown) => void) | null = null;
 
     const activeViewer = () => !cancelled && viewer && !viewer.isDestroyed() ? viewer : null;
+    const startupSettings = simulatorSettingsRef.current;
+    const runtimeIonToken = (startupSettings.cesiumIonToken || CESIUM_ION_TOKEN).trim();
+    cloudsVisibleRef.current = startupSettings.cloudsVisible && startupSettings.cloudQuality !== 'off';
+    setCloudsVisible(cloudsVisibleRef.current);
 
     const showFallbackImagery = (reason?: string) => {
       const current = activeViewer();
@@ -1631,7 +1778,7 @@ export default function App() {
     };
 
     try {
-      if (CESIUM_ION_TOKEN) Ion.defaultAccessToken = CESIUM_ION_TOKEN;
+      if (runtimeIonToken) Ion.defaultAccessToken = runtimeIonToken;
       viewer = new Viewer(host, {
         animation: false,
         timeline: false,
@@ -1649,31 +1796,43 @@ export default function App() {
         shouldAnimate: false,
       });
       viewerRef.current = viewer;
+      // Cesium uses undefined to let the browser choose the requestAnimationFrame rate.
+      (viewer as unknown as { targetFrameRate: number | undefined }).targetFrameRate =
+        startupSettings.fpsLimit === 0 ? undefined : startupSettings.fpsLimit;
+      viewer.resolutionScale = startupSettings.resolutionScale / 100;
+      viewer.resize();
+      viewer.scene.globe.maximumScreenSpaceError = ({ performance: 12, balanced: 6, quality: 3.5, ultra: 2 } as const)[startupSettings.terrainQuality];
+      viewer.scene.globe.tileCacheSize = startupSettings.cacheTiles;
+      viewer.scene.globe.enableLighting = startupSettings.enableLighting;
+      viewer.scene.globe.showGroundAtmosphere = startupSettings.groundAtmosphere;
+      viewer.scene.globe.showWaterEffect = startupSettings.waterEffect;
+      host.style.filter = `brightness(${startupSettings.brightness})`;
       // The optical FOV is global, including the free drone-camera mode.
       // Start from Cesium's actual frustum value so the first wheel movement
       // never jumps from a hard-coded 90 degrees.
       const initialCameraFrustum = viewer.camera.frustum;
       if ('fov' in initialCameraFrustum && typeof initialCameraFrustum.fov === 'number') {
-        const initialCameraFov = CesiumMath.toDegrees(initialCameraFrustum.fov);
+        const initialCameraFov = startupSettings.defaultFov;
+        initialCameraFrustum.fov = CesiumMath.toRadians(initialCameraFov);
         opticsFovRef.current = initialCameraFov;
         opticsSavedFovRef.current = initialCameraFov;
         setOpticsFov(initialCameraFov);
       }
       viewer.scene.backgroundColor = Color.fromCssColorString('#07111b') ?? Color.BLACK;
       viewer.scene.globe.baseColor = Color.fromCssColorString('#18334a') ?? Color.BLUE;
-      viewer.scene.globe.enableLighting = true;
+      viewer.scene.globe.enableLighting = startupSettings.enableLighting;
       // Keep near-surface drone/labels out of the depth-buffer LOD flicker path.
       // Cesium warns that terrain depth testing can make primitives disappear
       // intermittently when terrain tiles refine or numerical noise changes.
       viewer.scene.globe.depthTestAgainstTerrain = false;
       // Keep neighbouring terrain tiles resident while the drone moves quickly.
       // A slightly relaxed screen-space error reduces rapid high/low LOD swapping.
-      viewer.scene.globe.tileCacheSize = 768;
+      viewer.scene.globe.tileCacheSize = startupSettings.cacheTiles;
       viewer.scene.globe.preloadAncestors = true;
       viewer.scene.globe.preloadSiblings = true;
       // A modestly relaxed LOD threshold avoids aggressive high-detail tile churn
       // while retaining a sharp close-range terrain image.
-      viewer.scene.globe.maximumScreenSpaceError = 3.5;
+      viewer.scene.globe.maximumScreenSpaceError = ({ performance: 12, balanced: 6, quality: 3.5, ultra: 2 } as const)[startupSettings.terrainQuality];
       // Do not let an optional visual layer stop the whole globe from rendering.
       viewer.scene.rethrowRenderErrors = false;
       onSceneRenderError = (_scene, renderError) => {
@@ -1700,20 +1859,22 @@ export default function App() {
       showFallbackImagery();
       // NASA GIBS VIIRS true-colour daily imagery contains real observed clouds.
       // It follows the selected simulation date (not the computer's current date).
-      const installNasaCloudImagery = (dateValue: string) => {
+      const installNasaCloudImagery = (dateValue: string, forceReload = false) => {
         const current = activeViewer();
         if (!current) return;
         const normalizedDate = /^\d{4}-\d{2}-\d{2}$/.test(dateValue) ? dateValue : INITIAL_DATE;
-        if (cloudImageryDateRef.current === normalizedDate && satelliteCloudLayer) return;
+        if (!forceReload && cloudImageryDateRef.current === normalizedDate && satelliteCloudLayer) return;
 
         if (satelliteCloudLayer) {
           current.imageryLayers.remove(satelliteCloudLayer, true);
           satelliteCloudLayer = null;
         }
 
-        const provider = createNasaCloudImageryProvider(normalizedDate);
+        const cloudLevel = ({ off: 5, low: 5, balanced: 7, high: 9 } as const)[simulatorSettingsRef.current.cloudQuality];
+        const provider = createNasaCloudImageryProvider(normalizedDate, cloudLevel);
         const nextLayer = current.imageryLayers.addImageryProvider(provider);
-        nextLayer.show = cloudsVisibleRef.current;
+        nextLayer.alpha = simulatorSettingsRef.current.cloudOpacity;
+        nextLayer.show = cloudsVisibleRef.current && simulatorSettingsRef.current.cloudQuality !== 'off';
         satelliteCloudLayer = nextLayer;
         cloudSatelliteLayerRef.current = nextLayer;
         cloudImageryDateRef.current = normalizedDate;
@@ -1736,17 +1897,18 @@ export default function App() {
       installNasaCloudImagery(INITIAL_DATE);
 
       const initialState: DroneState = {
-        longitude: INITIAL_LONGITUDE,
-        latitude: INITIAL_LATITUDE,
-        altitude: 227 + DRONE_START_REFERENCE_OFFSET_M,
+        longitude: startupSettings.startLongitude,
+        latitude: startupSettings.startLatitude,
+        altitude: (Math.abs(startupSettings.startLatitude - INITIAL_LATITUDE) < 1e-8 && Math.abs(startupSettings.startLongitude - INITIAL_LONGITUDE) < 1e-8 ? 227 : 0) + startupSettings.startAltitudeOffset,
         heading: CesiumMath.toRadians(20),
         pitch: 0,
         velocityEast: 0,
         velocityNorth: 0,
         velocityUp: 0,
       };
-      droneReferenceElevationRef.current = 227;
-      droneAltitudeOffsetRef.current = DRONE_START_REFERENCE_OFFSET_M;
+      const isOriginalLaunchPoint = Math.abs(startupSettings.startLatitude - INITIAL_LATITUDE) < 1e-8 && Math.abs(startupSettings.startLongitude - INITIAL_LONGITUDE) < 1e-8;
+      droneReferenceElevationRef.current = isOriginalLaunchPoint ? 227 : 0;
+      droneAltitudeOffsetRef.current = startupSettings.startAltitudeOffset;
       droneStateRef.current = initialState;
       const initialPosition = Cartesian3.fromDegrees(initialState.longitude, initialState.latitude, initialState.altitude);
       const initialOrientation = Transforms.headingPitchRollQuaternion(
@@ -1789,6 +1951,7 @@ export default function App() {
           disableDepthTestDistance: 1000,
         },
       });
+      droneEntity.show = simulatorSettingsRef.current.showDrone;
       droneEntityRef.current = droneEntity;
 
       // Capture a non-null Viewer instance before entering the async loader.
@@ -1874,6 +2037,7 @@ export default function App() {
           droneVisualPitchRef.current = 0;
           droneVisualRollRef.current = 0;
           droneBillboardShowProperty.setValue(false);
+          droneModel.show = simulatorSettingsRef.current.showDrone && !videoExportHideDroneRef.current;
           console.info('[Drone] Loaded Unreal FBX-derived GLB with four animated rotors:', DRONE_MODEL_URL);
         } catch (meshError) {
           if (droneModel && !droneModel.isDestroyed()) {
@@ -1899,7 +2063,15 @@ export default function App() {
           event.preventDefault();
           keys.add(storedKey);
         }
-        if (event.key.toLowerCase() === 'escape') setEclipsePanelOpen(false);
+        if (event.key.toLowerCase() === 'escape') {
+          setEclipsePanelOpen(false);
+          if (settingsPickStartModeRef.current) {
+            settingsPickStartModeRef.current = false;
+            lastSettingsMapPickRef.current = null;
+            setSettingsPickMode(false);
+            setSettingsOpen(true);
+          }
+        }
       };
       onKeyUp = (event) => {
         const storedKey = getStoredControlKey(event);
@@ -2068,8 +2240,39 @@ export default function App() {
         return true;
       };
 
+      const pickSettingsStartLocationAt = (position: Cartesian2): boolean => {
+        const now = performance.now();
+        const lastPick = lastSettingsMapPickRef.current;
+        if (!settingsPickStartModeRef.current) {
+          // Cesium and the native browser click can both fire for the same press.
+          return Boolean(lastPick && now - lastPick.at < 500 && Math.hypot(position.x - lastPick.x, position.y - lastPick.y) < 8);
+        }
+        const current = activeViewer();
+        if (!current) return true;
+        const pickRay = current.camera.getPickRay(position);
+        let picked: Cartesian3 | undefined;
+        if (pickRay) picked = current.scene.globe.pick(pickRay, current.scene) ?? undefined;
+        picked ??= current.camera.pickEllipsoid(position, current.scene.globe.ellipsoid);
+        if (!picked) {
+          setMapNotice('Click on the visible Earth surface to choose a launch point.');
+          return true;
+        }
+        const cartographic = Cartographic.fromCartesian(picked);
+        const pickedLatitude = CesiumMath.toDegrees(cartographic.latitude);
+        const pickedLongitude = wrapLongitude(CesiumMath.toDegrees(cartographic.longitude));
+        lastSettingsMapPickRef.current = { at: now, x: position.x, y: position.y };
+        setSettingsDraft((draft) => ({ ...draft, startLatitude: pickedLatitude, startLongitude: pickedLongitude }));
+        settingsPickStartModeRef.current = false;
+        setSettingsPickMode(false);
+        setSettingsOpen(true);
+        setSettingsMessage(`Map point selected: ${pickedLatitude.toFixed(5)}°, ${pickedLongitude.toFixed(5)}°. Press APPLY SETTINGS to save it.`);
+        setMapNotice('Launch location selected. The drone was not moved.');
+        return true;
+      };
+
       clickHandler = new ScreenSpaceEventHandler(viewer.scene.canvas);
       clickHandler.setInputAction((movement: { position: Cartesian2 }) => {
+        if (pickSettingsStartLocationAt(movement.position)) return;
         if (selectAstronomicalBodyAt(movement.position)) return;
         if (cameraModeRef.current !== 'overhead') return;
         const current = activeViewer();
@@ -2144,7 +2347,7 @@ export default function App() {
       }, ScreenSpaceEventType.LEFT_CLICK);
       // Cesium right-click selects planets too, without triggering map teleport.
       clickHandler.setInputAction((movement: { position: Cartesian2 }) => {
-        selectAstronomicalBodyAt(movement.position);
+        if (!settingsPickStartModeRef.current) selectAstronomicalBodyAt(movement.position);
       }, ScreenSpaceEventType.RIGHT_CLICK);
 
       // Native browser events provide the familiar single-click behaviour (like a link)
@@ -2161,20 +2364,22 @@ export default function App() {
       onNativeCanvasClick = (event) => {
         if (event.button !== 0) return;
         const position = positionFromMouseEvent(event);
-        if (isInsideCanvas(position)) selectAstronomicalBodyAt(position);
+        if (!isInsideCanvas(position)) return;
+        if (pickSettingsStartLocationAt(position)) return;
+        selectAstronomicalBodyAt(position);
       };
       onNativeCanvasContextMenu = (event) => {
         const position = positionFromMouseEvent(event);
         if (!isInsideCanvas(position)) return;
         event.preventDefault();
-        selectAstronomicalBodyAt(position);
+        if (!settingsPickStartModeRef.current) selectAstronomicalBodyAt(position);
       };
       onNativeCanvasAuxClick = (event) => {
         if (event.button !== 2) return;
         const position = positionFromMouseEvent(event);
         if (!isInsideCanvas(position)) return;
         event.preventDefault();
-        selectAstronomicalBodyAt(position);
+        if (!settingsPickStartModeRef.current) selectAstronomicalBodyAt(position);
       };
       // Listen on the host as well as Cesium's canvas: pointer capture can retarget
       // the browser's final click event to the host element.
@@ -2256,9 +2461,9 @@ export default function App() {
             state.velocityUp = Cartesian3.dot(earthFixedInertialVelocity, up);
             const orbitalTrackHeading = Math.atan2(state.velocityEast, state.velocityNorth);
             if (dronePointerRef.current.active) {
-              orbitalMotion.lookYawOffsetRad += dronePointerRef.current.dx * 0.0025;
+              orbitalMotion.lookYawOffsetRad += dronePointerRef.current.dx * 0.0025 * mouseSensitivityRef.current;
               orbitalMotion.lookPitchRad = clamp(
-                orbitalMotion.lookPitchRad - dronePointerRef.current.dy * DRONE_LOOK_PITCH_SENSITIVITY,
+                orbitalMotion.lookPitchRad - dronePointerRef.current.dy * DRONE_LOOK_PITCH_SENSITIVITY * mouseSensitivityRef.current,
                 CesiumMath.toRadians(-89),
                 CesiumMath.toRadians(89),
               );
@@ -2388,8 +2593,8 @@ export default function App() {
           state.altitude = droneReferenceElevationRef.current + droneAltitudeOffsetRef.current;
 
           if (dronePointerRef.current.active) {
-            state.heading = (state.heading + dronePointerRef.current.dx * 0.0025) % (Math.PI * 2);
-            state.pitch = clamp(state.pitch - dronePointerRef.current.dy * DRONE_LOOK_PITCH_SENSITIVITY, DRONE_LOOK_PITCH_MIN_RAD, DRONE_LOOK_PITCH_MAX_RAD);
+            state.heading = (state.heading + dronePointerRef.current.dx * 0.0025 * mouseSensitivityRef.current) % (Math.PI * 2);
+            state.pitch = clamp(state.pitch - dronePointerRef.current.dy * DRONE_LOOK_PITCH_SENSITIVITY * mouseSensitivityRef.current, DRONE_LOOK_PITCH_MIN_RAD, DRONE_LOOK_PITCH_MAX_RAD);
             dronePointerRef.current.dx = 0;
             dronePointerRef.current.dy = 0;
           }
@@ -2808,10 +3013,10 @@ export default function App() {
       viewer.clock.onTick.addEventListener(onClockTick);
 
       // Imagery and terrain are independent services; a failure in one cannot hide the other.
-      if (CESIUM_ION_TOKEN) {
+      if (runtimeIonToken) {
         void (async () => {
           try {
-            const provider = await IonImageryProvider.fromAssetId(WORLD_IMAGERY_ASSET_ID, { accessToken: CESIUM_ION_TOKEN });
+            const provider = await IonImageryProvider.fromAssetId(WORLD_IMAGERY_ASSET_ID, { accessToken: runtimeIonToken });
             const current = activeViewer();
             if (!current) return;
             ionLayer = current.imageryLayers.addImageryProvider(provider);
@@ -2842,7 +3047,7 @@ export default function App() {
 
         void (async () => {
           try {
-            const resource = await IonResource.fromAssetId(WORLD_TERRAIN_ASSET_ID, { accessToken: CESIUM_ION_TOKEN });
+            const resource = await IonResource.fromAssetId(WORLD_TERRAIN_ASSET_ID, { accessToken: runtimeIonToken });
             if (!activeViewer()) return;
             const provider = await CesiumTerrainProvider.fromUrl(resource, {
               requestVertexNormals: true,
@@ -2863,6 +3068,7 @@ export default function App() {
                   Math.abs(liveState.latitude - initialState.latitude) > 1e-9) return;
               droneReferenceElevationRef.current = groundHeight;
               liveState.altitude = groundHeight + droneAltitudeOffsetRef.current;
+              setElevation(groundHeight.toFixed(1));
               cameraAnchorTransformRef.current = null;
               cameraAnchorInverseRef.current = null;
             }).catch((sampleError) => {
@@ -4117,12 +4323,103 @@ export default function App() {
     setVideoExportOpen(false);
   }, []);
 
+  const applySimulatorSettings = async (requested: SimulatorSettings) => {
+    const next = normalizeSimulatorSettings(requested);
+    const previousToken = simulatorSettingsRef.current.cesiumIonToken;
+    let applyNotice = 'Settings applied and saved in this browser. The saved launch location is used the next time the simulator starts.';
+    simulatorSettingsRef.current = next;
+    mouseSensitivityRef.current = next.mouseSensitivity;
+    setSimulatorSettings(next);
+    setSettingsDraft(next);
+    try {
+      window.localStorage.setItem(SIMULATOR_SETTINGS_STORAGE_KEY, JSON.stringify(next));
+    } catch (storageError) {
+      console.error('[Settings] Could not persist browser settings:', storageError);
+      applyNotice = 'Settings applied for this session, but browser storage is unavailable so they will not persist after closing this browser.';
+    }
+
+    const active = viewerRef.current;
+    if (active && !active.isDestroyed()) {
+      // Cesium uses undefined to let the browser choose the requestAnimationFrame rate.
+      (active as unknown as { targetFrameRate: number | undefined }).targetFrameRate =
+        next.fpsLimit === 0 ? undefined : next.fpsLimit;
+      active.resolutionScale = next.resolutionScale / 100;
+      active.resize();
+      active.scene.globe.maximumScreenSpaceError = ({ performance: 12, balanced: 6, quality: 3.5, ultra: 2 } as const)[next.terrainQuality];
+      active.scene.globe.tileCacheSize = next.cacheTiles;
+      active.scene.globe.enableLighting = next.enableLighting;
+      active.scene.globe.showGroundAtmosphere = next.groundAtmosphere;
+      active.scene.globe.showWaterEffect = next.waterEffect;
+      active.scene.requestRender();
+      const frustum = active.camera.frustum;
+      if ('fov' in frustum && typeof frustum.fov === 'number') {
+        frustum.fov = CesiumMath.toRadians(next.defaultFov);
+        opticsFovRef.current = next.defaultFov;
+        opticsSavedFovRef.current = next.defaultFov;
+        setOpticsFov(next.defaultFov);
+      }
+    }
+
+    if (globeHost.current) globeHost.current.style.filter = `brightness(${next.brightness})`;
+
+    if (droneEntityRef.current) droneEntityRef.current.show = next.showDrone;
+    const droneRig = droneModelRigRef.current;
+    if (droneRig && !droneRig.model.isDestroyed()) {
+      droneRig.model.show = next.showDrone && !videoExportHideDroneRef.current;
+    }
+
+    const shouldShowClouds = next.cloudsVisible && next.cloudQuality !== 'off';
+    cloudsVisibleRef.current = shouldShowClouds;
+    setCloudsVisible(shouldShowClouds);
+    for (const baseLayer of baseImageryLayersRef.current) {
+      if (baseLayer && !baseLayer.isDestroyed()) baseLayer.show = !shouldShowClouds;
+    }
+    if (cloudSatelliteLayerRef.current && !cloudSatelliteLayerRef.current.isDestroyed()) {
+      cloudSatelliteLayerRef.current.alpha = next.cloudOpacity;
+      cloudSatelliteLayerRef.current.show = shouldShowClouds;
+    }
+    if (setCloudImageryDateRef.current) {
+      setCloudImageryDateRef.current(cloudImageryDateRef.current || INITIAL_DATE, true);
+    }
+
+    if (next.displayMode === 'fullscreen' && !document.fullscreenElement) {
+      try {
+        await document.documentElement.requestFullscreen();
+      } catch (fullscreenError) {
+        applyNotice += ' The browser refused fullscreen; use its fullscreen control.';
+      }
+    } else if (next.displayMode === 'windowed' && document.fullscreenElement) {
+      try { await document.exitFullscreen(); } catch (fullscreenError) {
+        applyNotice += ' The browser could not exit fullscreen.';
+      }
+    }
+
+    setSettingsOpen(false);
+    setSettingsPickMode(false);
+    settingsPickStartModeRef.current = false;
+    setMapNotice(applyNotice);
+
+    if (next.cesiumIonToken !== previousToken) {
+      setMapNotice('Cesium token saved. Reloading the simulator to initialise Cesium with the new token…');
+      window.location.reload();
+    }
+  };
+
   const resultTitle = result?.eclipse_visible ? result.eclipse_type.toUpperCase() : 'NO LOCAL ECLIPSE';
   const headingCardinal = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(droneTelemetry.heading / 45) % 8];
 
   return (
-    <main className="simulator-shell">
+    <main className={`simulator-shell ${simulatorSettings.hideUi ? 'simulator-ui-hidden' : ''}`}>
       <div className="globe-stage" ref={globeHost} />
+      {simulatorSettings.hideUi && (
+        <button type="button" className="ui-restore-button" onClick={() => {
+          const restored = { ...simulatorSettingsRef.current, hideUi: false };
+          simulatorSettingsRef.current = restored;
+          setSimulatorSettings(restored);
+          setSettingsDraft(restored);
+          try { window.localStorage.setItem(SIMULATOR_SETTINGS_STORAGE_KEY, JSON.stringify(restored)); } catch (error) { console.warn('[Settings] UI visibility could not be saved.', error); }
+        }}>SHOW UI</button>
+      )}
       <div className="scene-vignette" />
 
       <div className="top-controls-row">
@@ -4181,6 +4478,195 @@ export default function App() {
       )}
 
       
+      {settingsOpen && (
+        <section className="simulator-settings-overlay" role="dialog" aria-modal="true" aria-label="Settings and performance">
+          <div className="simulator-settings-window">
+            <header className="simulator-settings-header">
+              <div>
+                <span className="simulator-settings-kicker">LOCAL BROWSER PREFERENCES</span>
+                <h2>SETTINGS &amp; PERFORMANCE</h2>
+              </div>
+              <button type="button" className="simulator-settings-close" onClick={() => setSettingsOpen(false)} aria-label="Close settings">×</button>
+            </header>
+
+            <div className="simulator-settings-scroll">
+              <section className="simulator-settings-section">
+                <div className="simulator-settings-section-title"><span>01</span><h3>DISPLAY &amp; PERFORMANCE</h3></div>
+                <div className="simulator-settings-row">
+                  <label htmlFor="settings-display-mode">Display mode</label>
+                  <select id="settings-display-mode" value={settingsDraft.displayMode} onChange={(event) => setSettingsDraft((current) => ({ ...current, displayMode: event.target.value as SimulatorSettings['displayMode'] }))}>
+                    <option value="windowed">Windowed</option><option value="fullscreen">Browser fullscreen</option>
+                  </select>
+                </div>
+                <p className="simulator-settings-hint">Fullscreen is requested when you press Apply. Browsers require a user click; it cannot be forced silently after a restart.</p>
+                <div className="simulator-settings-row">
+                  <label htmlFor="settings-quality">Graphics performance preset</label>
+                  <select id="settings-quality" value={settingsDraft.qualityPreset} onChange={(event) => {
+                    const preset = event.target.value as SettingsQualityPreset;
+                    setSettingsDraft((current) => ({ ...current, qualityPreset: preset, ...QUALITY_PRESET_VALUES[preset] }));
+                  }}>
+                    <option value="performance">Low · Performance</option>
+                    <option value="balanced">Balanced</option>
+                    <option value="quality">High · Quality</option>
+                    <option value="ultra">Ultra · Maximum detail</option>
+                  </select>
+                </div>
+                <p className="simulator-settings-hint">The preset changes terrain detail, terrain cache, render resolution and FPS. Each value can still be adjusted separately below.</p>
+                <div className="simulator-settings-row">
+                  <label htmlFor="settings-fps">Frame-rate limit</label>
+                  <select id="settings-fps" value={String(settingsDraft.fpsLimit)} onChange={(event) => setSettingsDraft((current) => ({ ...current, fpsLimit: Number(event.target.value) as SimulatorSettings['fpsLimit'] }))}>
+                    <option value="30">30 FPS</option><option value="40">40 FPS</option><option value="60">60 FPS</option><option value="0">Unlimited · browser limit</option>
+                  </select>
+                </div>
+                <div className="simulator-settings-slider-row">
+                  <label htmlFor="settings-resolution">3D resolution scale <strong>{Math.round(settingsDraft.resolutionScale)}%</strong></label>
+                  <input id="settings-resolution" type="range" min="50" max="100" step="1" value={settingsDraft.resolutionScale} onChange={(event) => setSettingsDraft((current) => ({ ...current, resolutionScale: Number(event.target.value) }))}/>
+                  <p className="simulator-settings-hint">Lower values reduce the Cesium canvas render resolution and GPU load.</p>
+                </div>
+                <div className="simulator-settings-slider-row">
+                  <label htmlFor="settings-brightness">Scene brightness <strong>{settingsDraft.brightness.toFixed(2)}×</strong></label>
+                  <input id="settings-brightness" type="range" min="0.7" max="1.5" step="0.01" value={settingsDraft.brightness} onChange={(event) => setSettingsDraft((current) => ({ ...current, brightness: Number(event.target.value) }))}/>
+                </div>
+                <div className="simulator-settings-static-row"><span>Vertical sync (VSync)</span><strong>Managed by the browser / GPU driver</strong></div>
+                <p className="simulator-settings-hint">A web page cannot reliably switch the operating system's VSync setting. The browser compositor controls it.</p>
+              </section>
+
+              <section className="simulator-settings-section">
+                <div className="simulator-settings-section-title"><span>02</span><h3>CESIUM WORLD &amp; ENVIRONMENT</h3></div>
+                <div className="simulator-settings-row">
+                  <label htmlFor="settings-terrain-quality">3D terrain detail</label>
+                  <select id="settings-terrain-quality" value={settingsDraft.terrainQuality} onChange={(event) => setSettingsDraft((current) => ({ ...current, terrainQuality: event.target.value as SettingsTerrainQuality }))}>
+                    <option value="performance">Low · faster streaming</option><option value="balanced">Medium</option><option value="quality">High</option><option value="ultra">Epic · maximum detail</option>
+                  </select>
+                </div>
+                <div className="simulator-settings-row">
+                  <label htmlFor="settings-cache">Terrain tile cache</label>
+                  <select id="settings-cache" value={String(settingsDraft.cacheTiles)} onChange={(event) => setSettingsDraft((current) => ({ ...current, cacheTiles: Number(event.target.value) as SimulatorSettings['cacheTiles'] }))}>
+                    <option value="256">256 tiles · lower memory</option><option value="512">512 tiles · standard</option><option value="768">768 tiles · gaming PC</option><option value="1024">1024 tiles · high memory</option>
+                  </select>
+                </div>
+                <p className="simulator-settings-hint">Cesium's terrain cache is configured in tiles, not MB. Larger values retain more recently used terrain tiles in memory.</p>
+                <div className="simulator-settings-row">
+                  <label htmlFor="settings-cloud-quality">NASA cloud imagery detail</label>
+                  <select id="settings-cloud-quality" value={settingsDraft.cloudQuality} onChange={(event) => setSettingsDraft((current) => ({ ...current, cloudQuality: event.target.value as SettingsCloudQuality, cloudsVisible: event.target.value === 'off' ? false : current.cloudsVisible }))}>
+                    <option value="off">Off</option><option value="low">Low · faster tiles</option><option value="balanced">Balanced</option><option value="high">High · detailed tiles</option>
+                  </select>
+                </div>
+                <div className="simulator-settings-slider-row">
+                  <label htmlFor="settings-cloud-opacity">Cloud layer opacity <strong>{Math.round(settingsDraft.cloudOpacity * 100)}%</strong></label>
+                  <input id="settings-cloud-opacity" type="range" min="0.1" max="1" step="0.01" value={settingsDraft.cloudOpacity} onChange={(event) => setSettingsDraft((current) => ({ ...current, cloudOpacity: Number(event.target.value) }))}/>
+                </div>
+                <label className="simulator-settings-check"><input type="checkbox" checked={settingsDraft.cloudsVisible && settingsDraft.cloudQuality !== 'off'} disabled={settingsDraft.cloudQuality === 'off'} onChange={(event) => setSettingsDraft((current) => ({ ...current, cloudsVisible: event.target.checked }))}/><span>Show NASA VIIRS cloud imagery on startup</span></label>
+                <label className="simulator-settings-check"><input type="checkbox" checked={settingsDraft.enableLighting} onChange={(event) => setSettingsDraft((current) => ({ ...current, enableLighting: event.target.checked }))}/><span>Planetary lighting</span></label>
+                <label className="simulator-settings-check"><input type="checkbox" checked={settingsDraft.groundAtmosphere} onChange={(event) => setSettingsDraft((current) => ({ ...current, groundAtmosphere: event.target.checked }))}/><span>Ground atmosphere</span></label>
+                <label className="simulator-settings-check"><input type="checkbox" checked={settingsDraft.waterEffect} onChange={(event) => setSettingsDraft((current) => ({ ...current, waterEffect: event.target.checked }))}/><span>Ocean water effect (when terrain provides a water mask)</span></label>
+
+                <div className="simulator-settings-token">
+                  <label htmlFor="settings-cesium-token">Cesium ion access token</label>
+                  <div className="simulator-settings-token-input">
+                    <input id="settings-cesium-token" type={settingsShowToken ? 'text' : 'password'} autoComplete="off" spellCheck={false} placeholder="Leave empty to use VITE_CESIUM_ION_TOKEN" value={settingsDraft.cesiumIonToken} onChange={(event) => setSettingsDraft((current) => ({ ...current, cesiumIonToken: event.target.value }))}/>
+                    <button type="button" onClick={() => setSettingsShowToken((visible) => !visible)}>{settingsShowToken ? 'HIDE' : 'SHOW'}</button>
+                  </div>
+                  <a href="https://ion.cesium.com/" target="_blank" rel="noreferrer">Get or manage a token on Cesium ion</a>
+                  <p className="simulator-settings-hint">The token is stored in this browser's localStorage. Changing it reloads the app so imagery and terrain can initialise with the new token.</p>
+                </div>
+              </section>
+
+              <section className="simulator-settings-section">
+                <div className="simulator-settings-section-title"><span>03</span><h3>FLIGHT, CAMERA &amp; INTERFACE</h3></div>
+                <label className="simulator-settings-check"><input type="checkbox" checked={settingsDraft.showDrone} onChange={(event) => setSettingsDraft((current) => ({ ...current, showDrone: event.target.checked }))}/><span>Show drone model and marker</span></label>
+                <label className="simulator-settings-check"><input type="checkbox" checked={settingsDraft.hideUi} onChange={(event) => setSettingsDraft((current) => ({ ...current, hideUi: event.target.checked }))}/><span>Hide simulator interface (a SHOW UI button remains)</span></label>
+                <div className="simulator-settings-slider-row">
+                  <label htmlFor="settings-sensitivity">Mouse-look sensitivity <strong>{settingsDraft.mouseSensitivity.toFixed(2)}×</strong></label>
+                  <input id="settings-sensitivity" type="range" min="0.25" max="2.5" step="0.05" value={settingsDraft.mouseSensitivity} onChange={(event) => setSettingsDraft((current) => ({ ...current, mouseSensitivity: Number(event.target.value) }))}/>
+                </div>
+                <div className="simulator-settings-slider-row">
+                  <label htmlFor="settings-fov">Default camera FOV <strong>{settingsDraft.defaultFov.toFixed(1)}°</strong></label>
+                  <input id="settings-fov" type="range" min="35" max="115" step="1" value={settingsDraft.defaultFov} onChange={(event) => setSettingsDraft((current) => ({ ...current, defaultFov: Number(event.target.value) }))}/>
+                </div>
+              </section>
+
+              <section className="simulator-settings-section">
+                <div className="simulator-settings-section-title"><span>04</span><h3>FLIGHT START LOCATION</h3></div>
+                <div className="simulator-settings-coordinate-grid">
+                  <label>Latitude
+                    <input type="number" min="-89.9" max="89.9" step="0.00001" value={settingsDraft.startLatitude} onChange={(event) => setSettingsDraft((current) => ({ ...current, startLatitude: Number(event.target.value) }))}/>
+                  </label>
+                  <label>Longitude
+                    <input type="number" min="-180" max="180" step="0.00001" value={settingsDraft.startLongitude} onChange={(event) => setSettingsDraft((current) => ({ ...current, startLongitude: Number(event.target.value) }))}/>
+                  </label>
+                </div>
+                <div className="simulator-settings-slider-row">
+                  <label htmlFor="settings-start-altitude">Drone height above ground <strong>{Math.round(settingsDraft.startAltitudeOffset)} m</strong></label>
+                  <input id="settings-start-altitude" type="range" min="1" max="12000" step="1" value={settingsDraft.startAltitudeOffset} onChange={(event) => setSettingsDraft((current) => ({ ...current, startAltitudeOffset: Number(event.target.value) }))}/>
+                </div>
+                <div className="simulator-settings-button-row">
+                  <button type="button" className="settings-secondary-button" onClick={() => {
+                    const current = droneStateRef.current;
+                    if (!current) { setSettingsMessage('Drone telemetry is not ready yet.'); return; }
+                    setSettingsDraft((draft) => ({ ...draft, startLatitude: current.latitude, startLongitude: current.longitude, startAltitudeOffset: Math.max(0.6, current.altitude - droneReferenceElevationRef.current) }));
+                    setSettingsMessage('Current drone position copied. Press APPLY SETTINGS to save it as the next launch point.');
+                  }}>USE CURRENT DRONE POSITION</button>
+                  <button type="button" className="settings-map-button" onClick={() => {
+                    settingsPickStartModeRef.current = true;
+                    lastSettingsMapPickRef.current = null;
+                    setSettingsPickMode(true);
+                    setSettingsOpen(false);
+                    setMainMenuOpen(false);
+                    selectCameraPerspective('overhead');
+                    setMapNotice('START LOCATION PICKER · Click the Earth once. This will not teleport the drone.');
+                  }}>PICK ON 3D GLOBE</button>
+                </div>
+                <p className="simulator-settings-hint">The selected coordinates and altitude are saved for the next application start; they do not move the drone immediately.</p>
+              </section>
+
+              <section className="simulator-settings-section simulator-settings-unavailable">
+                <div className="simulator-settings-section-title"><span>05</span><h3>UMBRA / PENUMBRA &amp; GROUND PROJECTION</h3></div>
+                <p>The current browser frontend does not yet create the Unreal umbra/penumbra cone meshes or the 2D ground-projection geometry. Therefore this panel does not expose colour or visibility sliders that would only change saved values without changing the 3D scene. Those controls can be enabled after the shadow renderer itself is ported to Cesium.</p>
+              </section>
+
+              <section className="simulator-settings-section">
+                <div className="simulator-settings-section-title"><span>06</span><h3>CREDITS &amp; LICENSES</h3></div>
+                <button type="button" className="settings-secondary-button settings-credits-toggle" onClick={() => setSettingsCreditsOpen((open) => !open)}>{settingsCreditsOpen ? 'HIDE CREDITS' : 'VIEW CREDITS & LICENSES'}</button>
+                {settingsCreditsOpen && (
+                  <div className="simulator-settings-credits">
+                    <p><strong>CesiumJS / Cesium ion</strong> — 3D globe rendering, World Imagery and World Terrain. <a href="https://cesium.com/" target="_blank" rel="noreferrer">Cesium</a></p>
+                    <p><strong>NASA GIBS / VIIRS</strong> — optional observed cloud and satellite imagery layer. <a href="https://www.earthdata.nasa.gov/data/tools/gibs" target="_blank" rel="noreferrer">NASA GIBS</a></p>
+                    <p><strong>OpenStreetMap</strong> — fallback map tiles. <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap attribution</a></p>
+                    <p><strong>Skyfield / JPL DE440</strong> — astronomical ephemeris calculations supplied by the simulator backend. <a href="https://rhodesmill.org/skyfield/" target="_blank" rel="noreferrer">Skyfield</a> · <a href="https://ssd.jpl.nasa.gov/planets/eph_export.html" target="_blank" rel="noreferrer">JPL ephemerides</a></p>
+                    <p className="simulator-settings-hint">Third-party data and libraries retain their own terms and attribution requirements. Check the dependency licence files and the provider terms when redistributing the project.</p>
+                  </div>
+                )}
+              </section>
+            </div>
+
+            <footer className="simulator-settings-footer">
+              <div className="simulator-settings-feedback" role="status">{settingsMessage || 'Settings are saved locally in this browser when you apply them.'}</div>
+              <div className="simulator-settings-actions">
+                <button type="button" className="settings-reset-button" onClick={() => {
+                  setSettingsDraft(DEFAULT_SIMULATOR_SETTINGS);
+                  setSettingsMessage('Defaults restored in the editor. Press APPLY SETTINGS to save them.');
+                }}>RESET TO DEFAULT</button>
+                <button type="button" className="settings-apply-button" onClick={() => void applySimulatorSettings(settingsDraft)}>APPLY SETTINGS</button>
+              </div>
+            </footer>
+          </div>
+        </section>
+      )}
+
+      {settingsPickMode && (
+        <div className="settings-map-pick-banner" role="status">
+          <span>CLICK THE EARTH TO SET THE NEXT LAUNCH LOCATION · THE DRONE WILL NOT MOVE</span>
+          <button type="button" onClick={() => {
+            settingsPickStartModeRef.current = false;
+            lastSettingsMapPickRef.current = null;
+            setSettingsPickMode(false);
+            setSettingsOpen(true);
+            setMapNotice('Map selection cancelled.');
+          }}>CANCEL</button>
+        </div>
+      )}
+
       {cameraPerspectivesOpen && (
         <section className="camera-perspectives-panel" role="dialog" aria-modal="true" aria-label="Camera perspectives">
           <header className="camera-perspectives-header">
