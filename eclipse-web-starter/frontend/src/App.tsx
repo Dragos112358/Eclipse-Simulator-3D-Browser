@@ -1001,6 +1001,8 @@ export default function App() {
   // invalidate static ellipsoid batches and can flash/re-upload textures.
   const celestialRenderPositionsRef = useRef<Record<string, Cartesian3>>({});
   const celestialRenderRadiiRef = useRef<Record<string, Cartesian3>>({});
+  // CELESTIAL_SINGLE_RENDER_WRITER_V5 · one frame snapshot for camera aim and body geometry.
+  const celestialFrameTargetsEcefRef = useRef<Record<string, Cartesian3>>({});
   const celestialHorizonDipRef = useRef(0);
   // VIDEO_EXPORT_MENU_V1: capture state is kept outside React renders so the
   // Cesium render loop and MediaRecorder callbacks share one stable session.
@@ -2070,6 +2072,7 @@ export default function App() {
     let onWheel: ((event: WheelEvent) => void) | null = null;
     let onClockTick: (() => void) | null = null;
     let onDronePreUpdate: (() => void) | null = null;
+    let onCelestialPreRender: (() => void) | null = null;
     let lastDroneFrameTimestamp: number | null = null;
     let onSceneRenderError: ((scene: unknown, error: unknown) => void) | null = null;
 
@@ -3020,6 +3023,9 @@ export default function App() {
               celestialTargetsEcef[bodyName] = targetEcef;
             }
           }
+          // Freeze this frame's DE440 target positions for the preRender camera + geometry pass.
+          celestialFrameTargetsEcefRef.current = celestialTargetsEcef;
+
           if (!cameraAnchorTransformRef.current || !cameraAnchorInverseRef.current) {
             const anchorTransform = Matrix4.clone(droneEnuFrame, new Matrix4());
             cameraAnchorTransformRef.current = anchorTransform;
@@ -3203,148 +3209,7 @@ export default function App() {
           Cartesian3.normalize(current.camera.up, current.camera.up);
           Cartesian3.cross(current.camera.direction, current.camera.up, current.camera.right);
           Cartesian3.normalize(current.camera.right, current.camera.right);
-          // CELESTIAL_LOCK_AIM_ECEF_V2
-          // Aim from the camera's actual ECEF position at the selected body's live ECEF
-          // position. This is intentionally done after the drone pose is written, so it
-          // wins over the normal chase-camera orientation on every Cesium frame.
-          if (opticsModeRef.current) {
-            const lockedTargetEcef = celestialTargetsEcef[opticsTargetRef.current];
-            if (lockedTargetEcef && anchorInverse) {
-              // Convert the target into the camera's fixed ENU anchor once, then
-              // subtract the camera position in that same frame. This avoids an
-              // unnecessary large-ECEF subtract/normalise/inverse-transform chain.
-              const lockedTargetAnchor = Matrix4.multiplyByPoint(
-                anchorInverse,
-                lockedTargetEcef,
-                new Cartesian3(),
-              );
-              const directionAnchor = Cartesian3.subtract(
-                lockedTargetAnchor,
-                current.camera.position,
-                new Cartesian3(),
-              );
-              const directionLength = Cartesian3.magnitude(directionAnchor);
-              if (Number.isFinite(directionLength) && directionLength > 1) {
-                Cartesian3.divideByScalar(directionAnchor, directionLength, directionAnchor);
-                Cartesian3.clone(directionAnchor, current.camera.direction);
-
-                // Keep the previous roll when possible, but remove any component
-                // parallel to the new view direction. Fall back to local ENU axes
-                // when looking almost exactly along the previous up vector.
-                const upAnchor = Cartesian3.clone(current.camera.up, new Cartesian3());
-                const upProjection = Cartesian3.multiplyByScalar(
-                  current.camera.direction,
-                  Cartesian3.dot(upAnchor, current.camera.direction),
-                  new Cartesian3(),
-                );
-                Cartesian3.subtract(upAnchor, upProjection, upAnchor);
-
-                if (Cartesian3.magnitudeSquared(upAnchor) < 1e-10) {
-                  const localUpAnchor = Matrix4.multiplyByPointAsVector(
-                    droneEnuToAnchor,
-                    Cartesian3.UNIT_Z,
-                    new Cartesian3(),
-                  );
-                  const localUpProjection = Cartesian3.multiplyByScalar(
-                    current.camera.direction,
-                    Cartesian3.dot(localUpAnchor, current.camera.direction),
-                    new Cartesian3(),
-                  );
-                  Cartesian3.subtract(localUpAnchor, localUpProjection, upAnchor);
-                }
-                if (Cartesian3.magnitudeSquared(upAnchor) < 1e-10) {
-                  const localNorthAnchor = Matrix4.multiplyByPointAsVector(
-                    droneEnuToAnchor,
-                    Cartesian3.UNIT_Y,
-                    new Cartesian3(),
-                  );
-                  const northProjection = Cartesian3.multiplyByScalar(
-                    current.camera.direction,
-                    Cartesian3.dot(localNorthAnchor, current.camera.direction),
-                    new Cartesian3(),
-                  );
-                  Cartesian3.subtract(localNorthAnchor, northProjection, upAnchor);
-                }
-
-                Cartesian3.normalize(upAnchor, current.camera.up);
-                Cartesian3.cross(current.camera.direction, current.camera.up, current.camera.right);
-                Cartesian3.normalize(current.camera.right, current.camera.right);
-                Cartesian3.cross(current.camera.right, current.camera.direction, current.camera.up);
-                Cartesian3.normalize(current.camera.up, current.camera.up);
-              }
-            }
-          }
-
-          // CELESTIAL_RENDER_STABILITY_V3
-          // Tighten the depth range around the proxy distance for ground views;
-          // retain a larger range for overhead/LEO/GEO views that need the full Earth.
-          const frameFrustum = current.camera.frustum;
-          if ('far' in frameFrustum && typeof frameFrustum.far === 'number') {
-            frameFrustum.far = getCelestialFarPlane(
-              cameraModeRef.current,
-              overheadCameraHeightRef.current,
-            );
-          }
-
-          // Place the 5,000 km visual proxies from the camera's *current* world
-          // position, after setting this frame's camera pose. The real ECEF target
-          // is retained above, so all objects use the same time and observer frame.
-          const celestialAnchorTransform = cameraAnchorTransformRef.current;
-          const celestialCameraWorldPosition = celestialAnchorTransform
-            ? Matrix4.multiplyByPoint(
-                celestialAnchorTransform,
-                current.camera.position,
-                new Cartesian3(),
-              )
-            : Cartesian3.clone(current.camera.positionWC, new Cartesian3());
-          for (const [bodyName, targetEcef] of Object.entries(celestialTargetsEcef)) {
-            const cameraToBody = Cartesian3.subtract(
-              targetEcef,
-              celestialCameraWorldPosition,
-              new Cartesian3(),
-            );
-            const cameraDistance = Cartesian3.magnitude(cameraToBody);
-            if (!Number.isFinite(cameraDistance) || cameraDistance <= 1) continue;
-            Cartesian3.divideByScalar(cameraToBody, cameraDistance, cameraToBody);
-            const bodyPosition = Cartesian3.add(
-              celestialCameraWorldPosition,
-              Cartesian3.multiplyByScalar(
-                cameraToBody,
-                celestialVisualDistance,
-                new Cartesian3(),
-              ),
-              new Cartesian3(),
-            );
-            const renderPosition = celestialRenderPositionsRef.current[bodyName];
-            if (renderPosition) Cartesian3.clone(bodyPosition, renderPosition);
-            else celestialRenderPositionsRef.current[bodyName] = Cartesian3.clone(bodyPosition);
-
-            // Update apparent angular size without rebuilding EllipsoidGeometry.
-            const bodyData = celestialPositionsRef.current[bodyName];
-            if (bodyData) {
-              const angularRadius = Math.asin(clamp(bodyData.physical_radius_km * 1000 / cameraDistance, 0, 1));
-              const visualRadiusM = Math.max(0.01, Math.tan(angularRadius) * celestialVisualDistance);
-              const radiiBuffer = celestialRenderRadiiRef.current[bodyName];
-              if (radiiBuffer) {
-                radiiBuffer.x = visualRadiusM;
-                radiiBuffer.y = visualRadiusM;
-                radiiBuffer.z = visualRadiusM;
-              } else {
-                celestialRenderRadiiRef.current[bodyName] = new Cartesian3(visualRadiusM, visualRadiusM, visualRadiusM);
-              }
-            }
-
-            const bodyEntity = current.entities.getById(`celestial-${bodyName.toLowerCase()}`);
-            if (bodyEntity) bodyEntity.show = true;
-            if (bodyName === 'Saturn') {
-              const ringPosition = celestialRenderPositionsRef.current.SaturnRings;
-              if (ringPosition) Cartesian3.clone(bodyPosition, ringPosition);
-              else celestialRenderPositionsRef.current.SaturnRings = Cartesian3.clone(bodyPosition);
-              const rings = current.entities.getById('celestial-saturn-rings');
-              if (rings) rings.show = true;
-            }
-          }
-
+          // Planet aim and proxy positions are owned by the single preRender pass (V5).
           telemetryTimer += dt;
           if (telemetryTimer >= 0.2) {
             telemetryTimer = 0;
@@ -3364,6 +3229,143 @@ export default function App() {
       // Run flight integration and camera updates immediately before Cesium renders.
       // This keeps the camera transform and terrain frame in sync, avoiding the
       // independent React/browser animation loop that caused visible map judder.
+      // CELESTIAL_SINGLE_RENDER_WRITER_V5
+      // This is the ONLY writer of celestial proxy position/radius buffers.
+      // scene.preRender runs after Cesium's update/input stage and immediately
+      // before drawing, so the camera and the rendered body use one frame snapshot.
+      onCelestialPreRender = () => {
+        const current = activeViewer();
+        if (!current) return;
+        const targets = celestialFrameTargetsEcefRef.current;
+        if (Object.keys(targets).length === 0) return;
+
+        const camera = current.camera;
+        const anchorInverse = cameraAnchorInverseRef.current;
+        if (!anchorInverse) return;
+
+        // Aim the final camera pose at the selected apparent ECEF direction.
+        // Both target and camera position are converted into the same fixed ENU anchor.
+        const lockedName = opticsTargetRef.current;
+        if (opticsModeRef.current && lockedName !== 'Free (None)') {
+          const lockedTargetEcef = targets[lockedName];
+          if (lockedTargetEcef) {
+            const targetAnchor = Matrix4.multiplyByPoint(
+              anchorInverse,
+              lockedTargetEcef,
+              new Cartesian3(),
+            );
+            const directionAnchor = Cartesian3.subtract(
+              targetAnchor,
+              camera.position,
+              new Cartesian3(),
+            );
+            const directionLength = Cartesian3.magnitude(directionAnchor);
+            if (Number.isFinite(directionLength) && directionLength > 1) {
+              Cartesian3.divideByScalar(directionAnchor, directionLength, directionAnchor);
+              Cartesian3.clone(directionAnchor, camera.direction);
+
+              // Keep roll stable by projecting the previous up vector onto the new view plane.
+              const upAnchor = Cartesian3.clone(camera.up, new Cartesian3());
+              Cartesian3.subtract(
+                upAnchor,
+                Cartesian3.multiplyByScalar(
+                  camera.direction,
+                  Cartesian3.dot(upAnchor, camera.direction),
+                  new Cartesian3(),
+                ),
+                upAnchor,
+              );
+              if (Cartesian3.magnitudeSquared(upAnchor) < 1e-10) {
+                Cartesian3.clone(Cartesian3.UNIT_Z, upAnchor);
+                Cartesian3.subtract(
+                  upAnchor,
+                  Cartesian3.multiplyByScalar(
+                    camera.direction,
+                    Cartesian3.dot(upAnchor, camera.direction),
+                    new Cartesian3(),
+                  ),
+                  upAnchor,
+                );
+              }
+              if (Cartesian3.magnitudeSquared(upAnchor) < 1e-10) {
+                Cartesian3.clone(Cartesian3.UNIT_Y, upAnchor);
+                Cartesian3.subtract(
+                  upAnchor,
+                  Cartesian3.multiplyByScalar(
+                    camera.direction,
+                    Cartesian3.dot(upAnchor, camera.direction),
+                    new Cartesian3(),
+                  ),
+                  upAnchor,
+                );
+              }
+              if (Cartesian3.magnitudeSquared(upAnchor) > 1e-12) {
+                Cartesian3.normalize(upAnchor, camera.up);
+                Cartesian3.cross(camera.direction, camera.up, camera.right);
+                Cartesian3.normalize(camera.right, camera.right);
+                Cartesian3.cross(camera.right, camera.direction, camera.up);
+                Cartesian3.normalize(camera.up, camera.up);
+              }
+            }
+          }
+        }
+
+        const cameraWorldPosition = Cartesian3.clone(camera.positionWC, new Cartesian3());
+        const visualDistance = getCelestialVisualDistance(
+          cameraModeRef.current,
+          overheadCameraHeightRef.current,
+        );
+
+        for (const [bodyName, targetEcef] of Object.entries(targets)) {
+          const cameraToBody = Cartesian3.subtract(
+            targetEcef,
+            cameraWorldPosition,
+            new Cartesian3(),
+          );
+          const cameraDistance = Cartesian3.magnitude(cameraToBody);
+          if (!Number.isFinite(cameraDistance) || cameraDistance <= 1) continue;
+          Cartesian3.divideByScalar(cameraToBody, cameraDistance, cameraToBody);
+
+          const proxyPosition = Cartesian3.add(
+            cameraWorldPosition,
+            Cartesian3.multiplyByScalar(cameraToBody, visualDistance, new Cartesian3()),
+            new Cartesian3(),
+          );
+          const positionBuffer = celestialRenderPositionsRef.current[bodyName] ??
+            (celestialRenderPositionsRef.current[bodyName] = new Cartesian3());
+          Cartesian3.clone(proxyPosition, positionBuffer);
+
+          const bodyData = celestialPositionsRef.current[bodyName];
+          if (bodyData) {
+            const physicalRadiusM = bodyData.physical_radius_km * 1000;
+            const angularRadius = Math.asin(clamp(physicalRadiusM / cameraDistance, 0, 0.999999999));
+            const visualRadiusM = Math.max(0.01, Math.tan(angularRadius) * visualDistance);
+            const radiiBuffer = celestialRenderRadiiRef.current[bodyName] ??
+              (celestialRenderRadiiRef.current[bodyName] = new Cartesian3());
+            radiiBuffer.x = visualRadiusM;
+            radiiBuffer.y = visualRadiusM;
+            radiiBuffer.z = visualRadiusM;
+          }
+        }
+
+        // Saturn's ring billboard shares exactly the same per-frame proxy centre as Saturn.
+        const saturnPosition = celestialRenderPositionsRef.current.Saturn;
+        if (saturnPosition) {
+          const ringPosition = celestialRenderPositionsRef.current.SaturnRings ??
+            (celestialRenderPositionsRef.current.SaturnRings = new Cartesian3());
+          Cartesian3.clone(saturnPosition, ringPosition);
+        }
+
+        const farPlane = getCelestialFarPlane(
+          cameraModeRef.current,
+          overheadCameraHeightRef.current,
+        );
+        if ('far' in camera.frustum && typeof camera.frustum.far === 'number') {
+          camera.frustum.far = farPlane;
+        }
+      };
+      viewer.scene.preRender.addEventListener(onCelestialPreRender);
+
       onDronePreUpdate = stepDrone;
       viewer.scene.preUpdate.addEventListener(stepDrone);
 
@@ -3472,6 +3474,7 @@ export default function App() {
       if (onNativeCanvasContextMenu) host.removeEventListener('contextmenu', onNativeCanvasContextMenu);
       if (onNativeCanvasAuxClick) host.removeEventListener('auxclick', onNativeCanvasAuxClick);
       if (viewer && onDronePreUpdate) viewer.scene.preUpdate.removeEventListener(onDronePreUpdate);
+      if (viewer && onCelestialPreRender) viewer.scene.preRender.removeEventListener(onCelestialPreRender);
       lastDroneFrameTimestamp = null;
       clearFlightKeys();
       if (clickHandler && !clickHandler.isDestroyed()) clickHandler.destroy();
@@ -3487,6 +3490,7 @@ export default function App() {
       droneStateRef.current = null;
       celestialRenderPositionsRef.current = {};
       celestialRenderRadiiRef.current = {};
+      celestialFrameTargetsEcefRef.current = {};
       celestialPositionsRef.current = {};
       celestialSampleTimeRef.current = null;
       celestialPreviousPositionsRef.current = null;
@@ -3569,36 +3573,15 @@ export default function App() {
           Ellipsoid.WGS84,
           new Matrix4(),
         );
-        const cameraPosition = Cartesian3.clone(currentViewer.camera.positionWC, new Cartesian3());
         const celestialVisualDistance = getCelestialVisualDistance(
           cameraModeRef.current,
           overheadCameraHeightRef.current,
         );
-        const worldPositions: Record<string, Cartesian3> = {};
-        let maximumDistanceM = celestialVisualDistance * 1.15;
-        const sampleDeltaSeconds = clamp(
-          JulianDate.secondsDifference(currentViewer.clock.currentTime, ephemerisSampleTime),
-          -CELESTIAL_ECEF_MAX_OFFSET_SECONDS,
-          CELESTIAL_ECEF_MAX_OFFSET_SECONDS,
-        );
 
         for (const [name, body] of Object.entries(sample.bodies)) {
-          const ecefKm = interpolateCelestialEcefKm(body.position_ecef_samples_km, sampleDeltaSeconds, sample.rate_interval_seconds);
-          if (!ecefKm) throw new Error(`DE440 ${name}: missing five-point ECEF interpolation data.`);
-          const targetEcef = Cartesian3.multiplyByScalar(ecefKm, 1000, new Cartesian3());
-          const cameraToBody = Cartesian3.subtract(targetEcef, cameraPosition, new Cartesian3());
-          const cameraDistance = Cartesian3.magnitude(cameraToBody);
-          if (!Number.isFinite(cameraDistance) || cameraDistance <= 1) {
-            throw new Error(`DE440 ${name}: invalid ECEF distance.`);
-          }
-          Cartesian3.divideByScalar(cameraToBody, cameraDistance, cameraToBody);
-          const position = Cartesian3.add(
-            cameraPosition,
-            Cartesian3.multiplyByScalar(cameraToBody, celestialVisualDistance, new Cartesian3()),
-            new Cartesian3(),
-          );
-          worldPositions[name] = position;
-
+          // Allocate stable buffers only. scene.preRender is their sole writer.
+          celestialRenderPositionsRef.current[name] ??= new Cartesian3();
+          celestialRenderRadiiRef.current[name] ??= new Cartesian3();
           const textureUrl = PLANET_TEXTURES[name];
           const fallbackColor = name === 'Sun' ? '#ffd16a'
             : name === 'Moon' ? '#b9bdc2'
@@ -3607,21 +3590,6 @@ export default function App() {
           const material = textureUrl
             ? new ImageMaterialProperty({ image: textureUrl, repeat: new Cartesian2(1, 1) })
             : new ColorMaterialProperty(Color.fromCssColorString(fallbackColor) ?? Color.WHITE);
-          const visualRadiusM = Math.max(
-            0.01,
-            Math.tan(CesiumMath.toRadians(body.angular_diameter_deg / 2)) * celestialVisualDistance,
-          );
-          // Seed stable buffers. Cesium reads these through isConstant=false
-          // properties and updates the existing GPU primitive's model matrix.
-          const positionBuffer = celestialRenderPositionsRef.current[name] ??
-            (celestialRenderPositionsRef.current[name] = new Cartesian3());
-          Cartesian3.clone(position, positionBuffer);
-          const radiiBuffer = celestialRenderRadiiRef.current[name] ??
-            (celestialRenderRadiiRef.current[name] = new Cartesian3());
-          radiiBuffer.x = visualRadiusM;
-          radiiBuffer.y = visualRadiusM;
-          radiiBuffer.z = visualRadiusM;
-
           const entityId = `celestial-${name.toLowerCase()}`;
           let entity = currentViewer.entities.getById(entityId);
           if (!entity) {
@@ -3683,8 +3651,7 @@ export default function App() {
         // Saturn's ring billboard has real metre dimensions and the projected
         // opening angle from the ephemeris-derived pole direction.
         const saturn = sample.bodies.Saturn;
-        const saturnPosition = worldPositions.Saturn;
-        if (saturn && saturnPosition && saturn.ring_outer_radius_km) {
+        if (saturn && saturn.ring_outer_radius_km) {
           const poleAltitude = CesiumMath.toRadians(saturn.saturn_pole_altitude_deg ?? 0);
           const poleAzimuth = CesiumMath.toRadians(saturn.saturn_pole_azimuth_deg ?? 0);
           const enuVector = (alt: number, az: number) => new Cartesian3(
@@ -3748,9 +3715,8 @@ export default function App() {
           const projectedRatio = clamp(saturn.ring_projected_ratio ?? 0, 0.001, 1);
           const ringHeightM = ringWidthM * projectedRatio;
           const ringId = 'celestial-saturn-rings';
-          const ringPositionBuffer = celestialRenderPositionsRef.current.SaturnRings ??
-            (celestialRenderPositionsRef.current.SaturnRings = new Cartesian3());
-          Cartesian3.clone(saturnPosition, ringPositionBuffer);
+          celestialRenderPositionsRef.current.SaturnRings ??=
+            new Cartesian3();
           let ringEntity = currentViewer.entities.getById(ringId);
           if (!ringEntity) {
             ringEntity = currentViewer.entities.add({
@@ -3779,13 +3745,6 @@ export default function App() {
           }
         }
 
-        const frustum = currentViewer.camera.frustum;
-        if ('far' in frustum && typeof frustum.far === 'number') {
-          frustum.far = Math.max(
-            getCelestialFarPlane(cameraModeRef.current, overheadCameraHeightRef.current),
-            maximumDistanceM * 1.08,
-          );
-        }
 
         if (astronomicalTelemetryOpenRef.current) {
           const selectedTelemetryName = astronomicalTelemetryTargetRef.current;
