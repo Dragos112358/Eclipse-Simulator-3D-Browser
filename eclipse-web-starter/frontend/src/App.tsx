@@ -1591,6 +1591,9 @@ export default function App() {
     let onPointerDown: ((event: PointerEvent) => void) | null = null;
     let onPointerMove: ((event: PointerEvent) => void) | null = null;
     let onPointerUp: (() => void) | null = null;
+    let onNativeCanvasClick: ((event: MouseEvent) => void) | null = null;
+    let onNativeCanvasContextMenu: ((event: MouseEvent) => void) | null = null;
+    let onNativeCanvasAuxClick: ((event: MouseEvent) => void) | null = null;
     let onWheel: ((event: WheelEvent) => void) | null = null;
     let onClockTick: (() => void) | null = null;
     let onDronePreUpdate: (() => void) | null = null;
@@ -1961,36 +1964,78 @@ export default function App() {
       };
       host.addEventListener('wheel', onWheel, { passive: false });
 
+      // CELESTIAL_FORGIVING_PICK_V1
+      // Select planets using a forgiving screen-space target around each centre.
       const pickAstronomicalBody = (screenPosition: Cartesian2): string | null => {
         const current = activeViewer();
         if (!current) return null;
         const bodies = celestialPositionsRef.current;
         const ray = current.camera.getPickRay(screenPosition);
         if (!ray) return null;
+
         const direction = Cartesian3.normalize(ray.direction, new Cartesian3());
-        const clickFrustum = current.camera.frustum;
-        const clickFovDegrees = 'fov' in clickFrustum && typeof clickFrustum.fov === 'number'
-          ? CesiumMath.toDegrees(clickFrustum.fov)
+        const height = Math.max(1, current.canvas.clientHeight);
+        const frustum = current.camera.frustum;
+        const fovDegrees = 'fov' in frustum && typeof frustum.fov === 'number'
+          ? CesiumMath.toDegrees(frustum.fov)
           : 90;
-        const minimumScreenAngleDeg = clickFovDegrees / Math.max(1, current.canvas.clientHeight) * 10;
-        let best: { name: string; tier: number; angle: number; distance: number; radius: number } | null = null;
+
+        // Minimum hit radius: 34 CSS pixels. A cap prevents an excessively
+        // large target when the camera is zoomed very far out.
+        const MIN_PICK_RADIUS_PX = 34;
+        const MAX_PICK_RADIUS_PX = 86;
+        const pixelsPerDegree = height / Math.max(fovDegrees, 0.00001);
+        const forgivingAngleDeg = MIN_PICK_RADIUS_PX / pixelsPerDegree;
+        const maximumAngleDeg = MAX_PICK_RADIUS_PX / pixelsPerDegree;
+
+        let best: {
+          name: string;
+          insidePhysicalDisc: boolean;
+          angle: number;
+          distance: number;
+        } | null = null;
+
         for (const [name, body] of Object.entries(bodies)) {
           if (!(name in ASTRONOMICAL_RADII_KM)) continue;
           const renderPosition = celestialRenderPositionsRef.current[name];
           if (!renderPosition) continue;
-          const cameraToBody = Cartesian3.subtract(renderPosition, current.camera.positionWC, new Cartesian3());
+
+          const cameraToBody = Cartesian3.subtract(
+            renderPosition,
+            current.camera.positionWC,
+            new Cartesian3(),
+          );
           const distance = Cartesian3.magnitude(cameraToBody);
           if (!(distance > 0)) continue;
           Cartesian3.divideByScalar(cameraToBody, distance, cameraToBody);
-          const angle = CesiumMath.toDegrees(Math.acos(clamp(Cartesian3.dot(direction, cameraToBody), -1, 1)));
-          const physicalRadiusDeg = Math.atan2(body.physical_radius_km, Math.max(body.distance_km, 1)) * CesiumMath.DEGREES_PER_RADIAN;
-          const effectiveRadiusDeg = Math.max(physicalRadiusDeg, minimumScreenAngleDeg);
+
+          const dot = clamp(Cartesian3.dot(direction, cameraToBody), -1, 1);
+          const angle = CesiumMath.toDegrees(Math.acos(dot));
+          const physicalRadiusDeg = Math.atan2(
+            body.physical_radius_km,
+            Math.max(body.distance_km, 1),
+          ) * CesiumMath.DEGREES_PER_RADIAN;
+          const effectiveRadiusDeg = Math.min(
+            maximumAngleDeg,
+            Math.max(physicalRadiusDeg, forgivingAngleDeg),
+          );
           if (angle > effectiveRadiusDeg) continue;
-          const tier = angle <= physicalRadiusDeg ? 1 : 2;
-          const candidate = { name, tier, angle, distance, radius: body.physical_radius_km };
-          if (!best || tier < best.tier || (tier === best.tier && (tier === 1
-            ? distance < best.distance
-            : angle < best.angle - 0.0001 || (Math.abs(angle - best.angle) <= 0.0001 && candidate.radius < best.radius)))) {
+
+          const candidate = {
+            name,
+            insidePhysicalDisc: angle <= physicalRadiusDeg,
+            angle,
+            distance,
+          };
+
+          // A hit on the actual visible disc wins. Outside it, choose the
+          // closest apparent centre; use distance as a stable tie-breaker.
+          if (!best
+            || (candidate.insidePhysicalDisc && !best.insidePhysicalDisc)
+            || (candidate.insidePhysicalDisc === best.insidePhysicalDisc
+              && (candidate.angle < best.angle - 0.0001
+                || (Math.abs(candidate.angle - best.angle) <= 0.0001
+                  && candidate.distance < best.distance)))) {
             best = candidate;
           }
         }
@@ -2010,13 +2055,22 @@ export default function App() {
         setAstronomicalTelemetryOpen(true);
       };
 
+      // CELESTIAL_FORGIVING_PICK_V2
+      // All input paths use one picker; duplicate Cesium/native events are coalesced.
+      let lastCelestialPick: { name: string; at: number } | null = null;
+      const selectAstronomicalBodyAt = (position: Cartesian2): boolean => {
+        const name = pickAstronomicalBody(position);
+        if (!name) return false;
+        const now = performance.now();
+        if (lastCelestialPick?.name === name && now - lastCelestialPick.at < 280) return true;
+        lastCelestialPick = { name, at: now };
+        selectAstronomicalBody(name);
+        return true;
+      };
+
       clickHandler = new ScreenSpaceEventHandler(viewer.scene.canvas);
       clickHandler.setInputAction((movement: { position: Cartesian2 }) => {
-        const astronomicalHit = pickAstronomicalBody(movement.position);
-        if (astronomicalHit) {
-          selectAstronomicalBody(astronomicalHit);
-          return;
-        }
+        if (selectAstronomicalBodyAt(movement.position)) return;
         if (cameraModeRef.current !== 'overhead') return;
         const current = activeViewer();
         const state = droneStateRef.current;
@@ -2088,6 +2142,45 @@ export default function App() {
           setMapNotice('Drone teleported on the WGS84 ellipsoid. Detailed terrain is not available.');
         }
       }, ScreenSpaceEventType.LEFT_CLICK);
+      // Cesium right-click selects planets too, without triggering map teleport.
+      clickHandler.setInputAction((movement: { position: Cartesian2 }) => {
+        selectAstronomicalBodyAt(movement.position);
+      }, ScreenSpaceEventType.RIGHT_CLICK);
+
+      // Native browser events provide the familiar single-click behaviour (like a link)
+      // and a fallback in case Cesium's input handler misses a click after pointer capture.
+      const canvas = viewer.scene.canvas;
+      const positionFromMouseEvent = (event: MouseEvent): Cartesian2 => {
+        const rect = canvas.getBoundingClientRect();
+        return new Cartesian2(event.clientX - rect.left, event.clientY - rect.top);
+      };
+      const isInsideCanvas = (position: Cartesian2): boolean =>
+        position.x >= 0 && position.y >= 0 &&
+        position.x <= canvas.clientWidth && position.y <= canvas.clientHeight;
+
+      onNativeCanvasClick = (event) => {
+        if (event.button !== 0) return;
+        const position = positionFromMouseEvent(event);
+        if (isInsideCanvas(position)) selectAstronomicalBodyAt(position);
+      };
+      onNativeCanvasContextMenu = (event) => {
+        const position = positionFromMouseEvent(event);
+        if (!isInsideCanvas(position)) return;
+        event.preventDefault();
+        selectAstronomicalBodyAt(position);
+      };
+      onNativeCanvasAuxClick = (event) => {
+        if (event.button !== 2) return;
+        const position = positionFromMouseEvent(event);
+        if (!isInsideCanvas(position)) return;
+        event.preventDefault();
+        selectAstronomicalBodyAt(position);
+      };
+      // Listen on the host as well as Cesium's canvas: pointer capture can retarget
+      // the browser's final click event to the host element.
+      host.addEventListener('click', onNativeCanvasClick);
+      host.addEventListener('contextmenu', onNativeCanvasContextMenu);
+      host.addEventListener('auxclick', onNativeCanvasAuxClick);
 
       const stepDrone = () => {
         const timestamp = performance.now();
@@ -2807,6 +2900,9 @@ export default function App() {
       if (onPointerMove) window.removeEventListener('pointermove', onPointerMove);
       if (onPointerUp) window.removeEventListener('pointerup', onPointerUp);
       if (onWheel) host.removeEventListener('wheel', onWheel);
+      if (onNativeCanvasClick) host.removeEventListener('click', onNativeCanvasClick);
+      if (onNativeCanvasContextMenu) host.removeEventListener('contextmenu', onNativeCanvasContextMenu);
+      if (onNativeCanvasAuxClick) host.removeEventListener('auxclick', onNativeCanvasAuxClick);
       if (viewer && onDronePreUpdate) viewer.scene.preUpdate.removeEventListener(onDronePreUpdate);
       lastDroneFrameTimestamp = null;
       clearFlightKeys();
