@@ -37,6 +37,7 @@ import { calculateCelestialPositions, calculateLocal, calculatePath, type Celest
 import { SolarEclipseShadowCones } from './solar-eclipse-cones';
 import { SkyGridOverlay, SKY_GRID_SHELL_RADIUS_M } from './sky-grid';
 import { StarFieldOverlay, STAR_FIELD_SHELL_RADIUS_M, parseStarCatalogCsv, parseConstellationCsv, STAR_EXTRA_STORAGE_KEY, CONSTELLATION_EXTRA_STORAGE_KEY, type StarCatalogEntry, type StarConstellationSegment, type StarConstellationGroup } from './star-field';
+import { ConstellationArtOverlay } from './constellation-art';
 import './eclipse-path-map.css';
 import { EclipseCatalog } from './components/eclipse-catalog/EclipseCatalog';
 import { LocationPlacement } from './components/location-placement/LocationPlacement';
@@ -1130,6 +1131,10 @@ export default function App() {
   const [showConstellationNames, setShowConstellationNames] = useState(false);
   // STELLAR_SKY_TWINKLE_AND_OCCLUSION_V2
   const [showStarTwinkle, setShowStarTwinkle] = useState(true);
+  // CONSTELLATION_ART_OVERLAY_V1
+  const [showConstellationArt, setShowConstellationArt] = useState(false);
+  const [constellationArtOpacity, setConstellationArtOpacity] = useState(0.72);
+  const [constellationArtScale, setConstellationArtScale] = useState(1.0);
   // STELLAR_GLOW_AND_DRAG_DAMPING_V3
   const [starGlowMultiplier, setStarGlowMultiplier] = useState(1000);
   const [starCatalogMessage, setStarCatalogMessage] = useState('LOADING USER STAR CATALOGUE…');
@@ -1140,6 +1145,10 @@ export default function App() {
   const showConstellationNamesRef = useRef(false);
   const showStarTwinkleRef = useRef(true);
   const starGlowMultiplierRef = useRef(1000);
+  const showConstellationArtRef = useRef(false);
+  const constellationArtOpacityRef = useRef(0.72);
+  const constellationArtScaleRef = useRef(1.0);
+  const constellationArtOverlayRef = useRef<ConstellationArtOverlay | null>(null);
   const starFieldOverlayRef = useRef<StarFieldOverlay | null>(null);
   const starsCsvInputRef = useRef<HTMLInputElement | null>(null);
   const constellationsCsvInputRef = useRef<HTMLInputElement | null>(null);
@@ -3820,12 +3829,15 @@ export default function App() {
         // camera-specific far plane as soon as both overlays are disabled.
         const skyGridVisible = skyGridOverlayRef.current?.isVisible() ?? false;
         const starFieldVisible = starFieldOverlayRef.current?.isVisible() ?? false;
+        const constellationArtVisible = constellationArtOverlayRef.current?.isVisible() ?? false;
+        if (constellationArtVisible) current.scene.globe.depthTestAgainstTerrain = true;
         // STELLAR_SKY_FAR_PLANE_COMBINED_V2
         const farPlane = Math.max(
           baseFarPlane,
           (showUmbraConeRef.current || showPenumbraConeRef.current) ? 450_000_000 : 0,
           skyGridVisible ? SKY_GRID_SHELL_RADIUS_M * 1.25 : 0,
           starFieldVisible ? STAR_FIELD_SHELL_RADIUS_M * 1.25 : 0,
+          constellationArtVisible ? STAR_FIELD_SHELL_RADIUS_M * 1.25 : 0,
         );
         if ('far' in camera.frustum && typeof camera.frustum.far === 'number') {
           camera.frustum.far = farPlane;
@@ -3860,6 +3872,14 @@ export default function App() {
       starField.setConstellationLinesVisible(showConstellationLinesRef.current);
       starField.setConstellationNamesVisible(showConstellationNamesRef.current);
       const publicBase = import.meta.env.BASE_URL.endsWith('/') ? import.meta.env.BASE_URL : `${import.meta.env.BASE_URL}/`;
+      const constellationArtOverlay = new ConstellationArtOverlay(viewer);
+      constellationArtOverlayRef.current = constellationArtOverlay;
+      constellationArtOverlay.setVisible(showConstellationArtRef.current);
+      constellationArtOverlay.setOpacity(constellationArtOpacityRef.current);
+      constellationArtOverlay.setScale(constellationArtScaleRef.current);
+      void constellationArtOverlay.load(`${publicBase}astronomy/constellation-art/manifest.json`)
+        .then((count) => console.info(`[Constellation Art] Loaded ${count} / 88 illustrations.`))
+        .catch((error) => console.error('[Constellation Art] Could not load artwork:', error));
       void starField.loadCatalog(`${publicBase}astronomy/stars.json`, `${publicBase}astronomy/constellations.json`).then((stats) => {
         if (!activeViewer()) return;
         try {
@@ -3994,6 +4014,8 @@ export default function App() {
       skyGridOverlayRef.current = null;
       starFieldOverlayRef.current?.destroy();
       starFieldOverlayRef.current = null;
+       constellationArtOverlayRef.current?.destroy();
+       constellationArtOverlayRef.current = null;
       if (viewer && !viewer.isDestroyed()) viewer.destroy();
       viewerRef.current = null;
       terrainProviderRef.current = null;
@@ -5897,6 +5919,45 @@ export default function App() {
               starFieldOverlayRef.current?.setConstellationNamesVisible(enabled);
             }}/>
           </label>
+          <div className="solar-shadow-section-title">CONSTELLATION ILLUSTRATIONS · ALL 88 IAU CONSTELLATIONS</div>
+          <label className="solar-shadow-toggle">
+            <span className="solar-shadow-copy">
+              <strong>Constellation Art (88)</strong>
+              <small>Stellarium Western illustrations plus three supplemental vector drawings; Earth-centred celestial sphere.</small>
+            </span>
+            <input type="checkbox" checked={showConstellationArt} onChange={(event) => {
+              const enabled = event.target.checked;
+              showConstellationArtRef.current = enabled;
+              setShowConstellationArt(enabled);
+              constellationArtOverlayRef.current?.setVisible(enabled);
+              const activeViewer = viewerRef.current;
+              if (activeViewer && !activeViewer.isDestroyed()) {
+                activeViewer.scene.globe.depthTestAgainstTerrain = enabled || (starFieldOverlayRef.current?.isVisible() ?? false);
+              }
+            }} />
+          </label>
+          <div className="star-glow-control">
+            <div className="star-glow-control-heading"><strong>Constellation Art Opacity</strong><output>{Math.round(constellationArtOpacity * 100)}%</output></div>
+            <input className="star-glow-range" type="range" min="0.1" max="1" step="0.05" value={constellationArtOpacity} onChange={(event) => {
+              const value = Number(event.target.value);
+              constellationArtOpacityRef.current = value;
+              setConstellationArtOpacity(value);
+              constellationArtOverlayRef.current?.setOpacity(value);
+            }} />
+          </div>
+          <div className="star-glow-control">
+            <div className="star-glow-control-heading"><strong>Constellation Art Scale</strong><output>{constellationArtScale.toFixed(2)}×</output></div>
+            <input className="star-glow-range" type="range" min="0.5" max="2" step="0.05" value={constellationArtScale} onChange={(event) => {
+              const value = Number(event.target.value);
+              constellationArtScaleRef.current = value;
+              setConstellationArtScale(value);
+              constellationArtOverlayRef.current?.setScale(value);
+            }} />
+          </div>
+          <div className="solar-shadow-note">
+            Art is placed by your Unreal RA/Dec constellation centres on the same 100-million-km Earth-centred celestial sphere as the stars.
+            Black backgrounds are converted to alpha, and globe/terrain depth testing hides artwork behind the Earth.
+          </div>
           <div className="star-field-import-actions">
             <button type="button" onClick={() => starsCsvInputRef.current?.click()}>IMPORT STARS CSV</button>
             <button type="button" onClick={() => constellationsCsvInputRef.current?.click()}>IMPORT CONSTELLATION CSV</button>

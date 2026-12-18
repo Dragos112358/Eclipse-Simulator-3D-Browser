@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<g fill="none" stroke="#e1e8f1" stroke-linecap="round" stroke-linejoin="round">
+<path stroke-width="8" d="M107 386 Q178 404 252 380 Q337 408 415 376 L394 409 Q267 446 128 415 Z"/>
+<path stroke-width="7" d="M239 380 L252 74 M252 74 L376 118 M252 74 L118 133"/>
+<path stroke-width="6" d="M252 92 Q333 113 376 118 Q354 210 267 278 Q250 193 252 92 Z"/>
+<path stroke-width="6" d="M244 112 Q175 106 118 133 Q139 228 235 292 Q245 198 244 112 Z"/>
+<path stroke-width="5" d="M252 74 L376 118 L267 278 M252 74 L118 133 L235 292"/>
+<path stroke-width="4" d="M252 118 L365 153 M252 161 L347 193 M250 206 L323 231 M240 158 L132 177 M238 204 L153 231 M236 248 L185 270"/>
+<path stroke-width="5" d="M239 380 L128 415 M252 380 L267 446 M275 380 L394 409 M252 74 L212 49 L206 30 M252 74 L290 39 L302 19"/>
+<path stroke-width="3" d="M128 415 l-31 28 m31 -28 l-8 39 m8 -39 l24 37 m-24 -37 l-37 5 M394 409 l34 25 m-34 -25 l12 39 m-12 -39 l-26 35"/>
+<path stroke-width="4" d="M122 133 Q166 149 212 142 M269 118 Q322 144 366 151 M144 230 Q181 251 220 261 M279 235 Q322 213 350 187"/>
+<path stroke-width="3" d="M252 80 l-11 20 m11 -20 l12 21 m-18 280 l-24 18 m42 -20 l22 17"/>
+</g></svg>
