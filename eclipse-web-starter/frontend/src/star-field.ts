@@ -395,9 +395,10 @@ export class StarFieldOverlay {
 
   setStarsVisible(visible: boolean): void { this.starsVisible = visible; this.applyTerrainOcclusion(); this.requestRender(); }
   setTwinkleEnabled(enabled: boolean): void { this.twinkleEnabled = enabled; this.requestRender(); }
+  // STAR_GLOW_RANGE_1_TO_500K_V1
   setStarGlowMultiplier(value: number): void {
     if (!Number.isFinite(value)) return;
-    this.starGlowMultiplier = clamp(value, 10, 10_000);
+    this.starGlowMultiplier = clamp(value, 1, 500_000);
     this.requestRender();
   }
   setStarNamesVisible(visible: boolean): void { this.starNamesVisible = visible; this.applyTerrainOcclusion(); this.requestRender(); }
@@ -659,8 +660,8 @@ export class StarFieldOverlay {
       const sizePulse = this.twinkleEnabled ? (0.92 + 0.12 * wave) : 1.0;
       // Keep the catalogue's linear 2.512^-magnitude ratio. Only the final
       // display conversion is tone-mapped, like an emissive HDR material.
-      // 1,000 on the slider is the normal reference exposure; 10..10,000
-      // spans subdued to deliberately exaggerated Unreal-style star glow.
+      // The UI exposes a logarithmic 1..500,000 range; 1,000 remains the
+      // reference exposure and larger values deliberately exaggerate the glow.
       const exposure = this.starGlowMultiplier / 200.0;
       const photometricResponse = 1.0 - Math.exp(-handle.brightnessMultiplier * exposure);
       const coreAlpha = clamp(0.015 + 0.98 * photometricResponse, 0.015, 0.995);

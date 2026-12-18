@@ -1137,6 +1137,7 @@ export default function App() {
   const [constellationArtScale, setConstellationArtScale] = useState(1.0);
   const [constellationArtStatus, setConstellationArtStatus] = useState('NOT LOADED');
   // STELLAR_GLOW_AND_DRAG_DAMPING_V3
+  // STAR_GLOW_RANGE_1_TO_500K_AND_MAP_DRAG_3X_V1
   const [starGlowMultiplier, setStarGlowMultiplier] = useState(1000);
   const [starCatalogMessage, setStarCatalogMessage] = useState('LOADING USER STAR CATALOGUE…');
   const showCatalogStarsRef = useRef(true);
@@ -2716,9 +2717,10 @@ export default function App() {
             overheadCameraHeightRef.current + observerHeightAboveGround,
           );
           const rawMetresPerPixel = (2 * cameraHeight * Math.tan(verticalFov / 2)) / canvasHeight;
-          // At million-kilometre zoom, raw metres/pixel is astronomical and a
-          // tiny mouse drag can sweep the observer around the whole Earth.
-          const metresPerPixel = Math.min(rawMetresPerPixel, OVERHEAD_MAP_MAX_METRES_PER_PIXEL);
+          // Keep the existing zoom-dependent, capped and smooth mapping, but
+          // increase map-pan travel by 3x. The cap is applied before the factor,
+          // so the high-zoom safety limit is preserved proportionally.
+          const metresPerPixel = Math.min(rawMetresPerPixel, OVERHEAD_MAP_MAX_METRES_PER_PIXEL) * 3;
 
           // Dragging the map right moves the observer west; dragging down moves
           // the observer north. Use a geodesic step so large zoom levels and
@@ -5884,13 +5886,23 @@ export default function App() {
           </label>
 <div className="star-glow-control">
   <div className="star-glow-control-heading"><strong>Star Glow Multiplier</strong><output>{starGlowMultiplier.toLocaleString()}</output></div>
-  <input className="star-glow-range" type="range" min={10} max={10000} step={10} value={starGlowMultiplier} onChange={(event) => {
-    const value = Number(event.target.value);
-    starGlowMultiplierRef.current = value;
-    setStarGlowMultiplier(value);
-    starFieldOverlayRef.current?.setStarGlowMultiplier(value);
-  }} />
-  <small>Linear 2.512<sup>−Mag</sup> brightness · emissive tone mapping</small>
+  <input
+    className="star-glow-range"
+    type="range"
+    min={0}
+    max={1000}
+    step={1}
+    value={Math.round((Math.log(Math.max(1, starGlowMultiplier)) / Math.log(500_000)) * 1000)}
+    aria-label="Star Glow Multiplier, 1 to 500,000, logarithmic scale"
+    onChange={(event) => {
+      const normalized = Number(event.target.value) / 1000;
+      const value = Math.max(1, Math.round(Math.pow(500_000, normalized)));
+      starGlowMultiplierRef.current = value;
+      setStarGlowMultiplier(value);
+      starFieldOverlayRef.current?.setStarGlowMultiplier(value);
+    }}
+  />
+  <small>Logarithmic range 1–500,000 · 2.512<sup>−Mag</sup> photometric brightness · emissive tone mapping</small>
 </div>
 <label className="solar-shadow-toggle">
             <span className="solar-shadow-copy"><strong>Show Star Names</strong><small>Names from your catalogue, with overlap filtering to keep the sky readable.</small></span>
