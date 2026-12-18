@@ -1,5 +1,6 @@
 // STELLAR_CATALOG_OVERLAY_V1
-// User star catalogue (RA/Dec J2000) + camera-centred sky shell and constellation figures.
+// User star catalogue (RA/Dec J2000) on an effectively infinite, Earth-centred celestial sphere.
+// STELLAR_INFINITE_SKY_SPHERE_V2
 import {
   Cartesian2,
   Cartesian3,
@@ -21,7 +22,9 @@ import {
   type Viewer,
 } from 'cesium';
 
-export const STAR_FIELD_SHELL_RADIUS_M = 50_000;
+// 100,000,000 km: visually infinite at every supported Earth/orbit camera distance.
+// The observer-centred shell preserves celestial directions without camera parallax.
+export const STAR_FIELD_SHELL_RADIUS_M = 100_000_000_000;
 export const STAR_EXTRA_STORAGE_KEY = 'eclipse-simulator-extra-stars-v1';
 export const CONSTELLATION_EXTRA_STORAGE_KEY = 'eclipse-simulator-extra-constellations-v1';
 
@@ -280,7 +283,17 @@ function solarAltitudeDegrees(date: Date, latitude: number, longitude: number): 
   return Math.asin(clamp(cosZenith, -1, 1)) / DEG;
 }
 
-type StarHandle = { star: StarCatalogEntry; point: PointPrimitive; position: Cartesian3; baseColor: Color };
+type StarHandle = {
+  star: StarCatalogEntry;
+  point: PointPrimitive;
+  haloPoint?: PointPrimitive;
+  position: Cartesian3;
+  direction: Cartesian3;
+  baseColor: Color;
+  basePixelSize: number;
+  twinklePhase: number;
+  twinkleRate: number;
+};
 type LineHandle = { segment: StarConstellationSegment; polyline: Polyline };
 type LabelHandle = {
   kind: 'star' | 'catalog-id' | 'constellation';
@@ -307,8 +320,10 @@ export class StarFieldOverlay {
   private lineHandles: LineHandle[] = [];
   private labelHandles: LabelHandle[] = [];
   private starPositions = new Map<string, Cartesian3>();
+  private readonly originalTerrainDepthTest: boolean;
   private destroyed = false;
   private starsVisible = true;
+  private twinkleEnabled = true;
   private starNamesVisible = false;
   private catalogueIdsVisible = false;
   private constellationLinesVisible = true;
@@ -317,10 +332,12 @@ export class StarFieldOverlay {
 
   constructor(viewer: Viewer) {
     this.viewer = viewer;
+    this.originalTerrainDepthTest = viewer.scene.globe.depthTestAgainstTerrain;
     this.lineCollection = viewer.scene.primitives.add(new PolylineCollection()) as PolylineCollection;
     this.pointCollection = viewer.scene.primitives.add(new PointPrimitiveCollection()) as PointPrimitiveCollection;
     this.labelCollection = viewer.scene.primitives.add(new LabelCollection()) as LabelCollection;
     this.viewer.scene.preUpdate.addEventListener(this.onPreUpdate);
+    this.applyTerrainOcclusion();
   }
 
   async loadCatalog(starsUrl: string, constellationsUrl: string): Promise<StarCatalogStats> {
@@ -350,11 +367,12 @@ export class StarFieldOverlay {
     return [...this.starPositions.keys()];
   }
 
-  setStarsVisible(visible: boolean): void { this.starsVisible = visible; this.requestRender(); }
-  setStarNamesVisible(visible: boolean): void { this.starNamesVisible = visible; this.requestRender(); }
-  setCatalogueIdsVisible(visible: boolean): void { this.catalogueIdsVisible = visible; this.requestRender(); }
-  setConstellationLinesVisible(visible: boolean): void { this.constellationLinesVisible = visible; this.requestRender(); }
-  setConstellationNamesVisible(visible: boolean): void { this.constellationNamesVisible = visible; this.requestRender(); }
+  setStarsVisible(visible: boolean): void { this.starsVisible = visible; this.applyTerrainOcclusion(); this.requestRender(); }
+  setTwinkleEnabled(enabled: boolean): void { this.twinkleEnabled = enabled; this.requestRender(); }
+  setStarNamesVisible(visible: boolean): void { this.starNamesVisible = visible; this.applyTerrainOcclusion(); this.requestRender(); }
+  setCatalogueIdsVisible(visible: boolean): void { this.catalogueIdsVisible = visible; this.applyTerrainOcclusion(); this.requestRender(); }
+  setConstellationLinesVisible(visible: boolean): void { this.constellationLinesVisible = visible; this.applyTerrainOcclusion(); this.requestRender(); }
+  setConstellationNamesVisible(visible: boolean): void { this.constellationNamesVisible = visible; this.applyTerrainOcclusion(); this.requestRender(); }
 
   isVisible(): boolean {
     return this.starsVisible || this.starNamesVisible || this.catalogueIdsVisible
@@ -366,6 +384,7 @@ export class StarFieldOverlay {
     this.destroyed = true;
     if (!this.viewer.isDestroyed()) {
       this.viewer.scene.preUpdate.removeEventListener(this.onPreUpdate);
+      this.viewer.scene.globe.depthTestAgainstTerrain = this.originalTerrainDepthTest;
       this.viewer.scene.primitives.remove(this.lineCollection);
       this.viewer.scene.primitives.remove(this.pointCollection);
       this.viewer.scene.primitives.remove(this.labelCollection);
@@ -374,6 +393,17 @@ export class StarFieldOverlay {
     this.lineHandles.length = 0;
     this.labelHandles.length = 0;
     this.starPositions.clear();
+  }
+
+  private applyTerrainOcclusion(): void {
+    if (this.destroyed || this.viewer.isDestroyed()) return;
+    // Cesium's default is false in this simulator to protect near-ground drone
+    // overlays. Turn it on while celestial primitives are active so globe and
+    // World Terrain depth correctly hide the far side and mountain-blocked lines.
+    const overlayActive = this.isVisible();
+    this.viewer.scene.globe.depthTestAgainstTerrain = overlayActive
+      ? true
+      : this.originalTerrainDepthTest;
   }
 
   private isValidStar(star: StarCatalogEntry): boolean {
@@ -405,15 +435,40 @@ export class StarFieldOverlay {
       const baseColor = colorForBv(star.colorIndex, alpha);
       const pixelSize = clamp(2.75 - (star.magnitude + 1.5) * 0.28, 0.85, 3.8);
       const position = new Cartesian3();
+      const direction = new Cartesian3();
+      // A soft low-alpha halo gives bright stars a visible stellar glow.
+      // The core is added after its halo so it remains crisp.
+      const haloPoint = star.magnitude <= 2.2
+        ? this.pointCollection.add({
+            position,
+            pixelSize: pixelSize * 3.2,
+            color: baseColor.withAlpha(alpha * 0.10),
+            outlineWidth: 0,
+            disableDepthTestDistance: 0.0,
+            show: this.starsVisible,
+          })
+        : undefined;
       const point = this.pointCollection.add({
         position,
         pixelSize,
         color: baseColor,
-        outlineColor: Color.WHITE.withAlpha(0.28),
-        outlineWidth: 0.25,
+        outlineColor: Color.WHITE.withAlpha(0.34),
+        outlineWidth: 0.35,
+        disableDepthTestDistance: 0.0,
         show: this.starsVisible,
       });
-      this.starHandles.push({ star, point, position, baseColor });
+      // Stable per-star phase/rate: no random jumps when the catalogue rebuilds.
+      let hash = 2166136261;
+      for (let index = 0; index < star.name.length; index += 1) {
+        hash ^= star.name.charCodeAt(index);
+        hash = Math.imul(hash, 16777619) >>> 0;
+      }
+      const phase = ((hash >>> 0) / 0xffffffff) * Math.PI * 2;
+      const rate = 1.35 + (((hash >>> 8) % 1000) / 1000) * 2.25;
+      this.starHandles.push({
+        star, point, haloPoint, position, direction, baseColor,
+        basePixelSize: pixelSize, twinklePhase: phase, twinkleRate: rate,
+      });
       this.starPositions.set(star.name, position);
     }
 
@@ -498,6 +553,7 @@ export class StarFieldOverlay {
       horizontalOrigin: HorizontalOrigin.CENTER,
       verticalOrigin: VerticalOrigin.BOTTOM,
       pixelOffset: new Cartesian2(0, -7),
+      disableDepthTestDistance: 0.0,
       show: false,
     });
     this.labelHandles.push({ kind, text, label, raHours, decDegrees, starName, magnitude });
@@ -505,46 +561,75 @@ export class StarFieldOverlay {
 
   private update(time: JulianDate): void {
     if (this.destroyed || !this.isVisible() || this.viewer.isDestroyed()) return;
+
     const cameraPosition = this.viewer.camera.positionWC;
     const cartographic = Cartographic.fromCartesian(cameraPosition, Ellipsoid.WGS84);
-    if (!cartographic || !Number.isFinite(cartographic.latitude) || !Number.isFinite(cartographic.longitude)) return;
-
-    const latitude = cartographic.latitude;
-    const longitude = cartographic.longitude;
-    const sinLat = Math.sin(latitude), cosLat = Math.cos(latitude);
-    const sinLon = Math.sin(longitude), cosLon = Math.cos(longitude);
-    // WGS84 geodetic ENU basis at the current camera location.
-    const east = new Cartesian3(-sinLon, cosLon, 0);
-    const north = new Cartesian3(-sinLat * cosLon, -sinLat * sinLon, cosLat);
-    const up = new Cartesian3(cosLat * cosLon, cosLat * sinLon, sinLat);
-    const lst = greenwichApparentSiderealRadians(time) + longitude;
-    const precession = precessionAngles(time);
+    const hasGeodeticPosition = Boolean(
+      cartographic && Number.isFinite(cartographic.latitude) && Number.isFinite(cartographic.longitude),
+    );
+    const latitudeDegrees = hasGeodeticPosition ? cartographic!.latitude / DEG : 0;
+    const longitudeDegrees = hasGeodeticPosition ? cartographic!.longitude / DEG : 0;
+    const cameraHeight = hasGeodeticPosition ? cartographic!.height : Number.POSITIVE_INFINITY;
     const date = JulianDate.toDate(time);
-    const sunAltitude = solarAltitudeDegrees(date, latitude / DEG, longitude / DEG);
-    // Stars fade in after civil twilight and reach full visibility at astronomical twilight.
-    const nightFactor = clamp((-sunAltitude - 3.0) / 12.0, 0, 1);
+    const inSpaceCamera = cameraHeight > 100_000;
+
+    // Atmospheric ground observations keep the natural twilight fade. Above
+    // 100 km the atmosphere is no longer the observing medium, so stars remain
+    // visible even when the satellite's Earth subpoint is in daylight.
+    const sunAltitude = hasGeodeticPosition
+      ? solarAltitudeDegrees(date, latitudeDegrees, longitudeDegrees)
+      : -90;
+    const nightFactor = inSpaceCamera ? 1 : clamp((-sunAltitude - 3.0) / 12.0, 0, 1);
     const starLayerVisible = nightFactor > 0.015;
+
+    // RA/Dec are precessed from the catalogue's J2000 frame, then rotated by
+    // Greenwich apparent sidereal time into ECEF. This gives one stable set of
+    // celestial directions in every camera mode; camera translation creates no
+    // artificial parallax because every point lies on the same distant sphere.
+    const gst = greenwichApparentSiderealRadians(time);
+    const precession = precessionAngles(time);
+    const radius = STAR_FIELD_SHELL_RADIUS_M;
+    const wallSeconds = performance.now() / 1000.0;
 
     for (const handle of this.starHandles) {
       const ra = handle.star.raHours * HOUR;
       const dec = handle.star.decDegrees * DEG;
       const alpha = ra + precession.zeta;
       const A = Math.cos(dec) * Math.sin(alpha);
-      const B = Math.cos(precession.theta) * Math.cos(dec) * Math.cos(alpha) - Math.sin(precession.theta) * Math.sin(dec);
-      const C = Math.sin(precession.theta) * Math.cos(dec) * Math.cos(alpha) + Math.cos(precession.theta) * Math.sin(dec);
+      const B = Math.cos(precession.theta) * Math.cos(dec) * Math.cos(alpha)
+        - Math.sin(precession.theta) * Math.sin(dec);
+      const C = Math.sin(precession.theta) * Math.cos(dec) * Math.cos(alpha)
+        + Math.cos(precession.theta) * Math.sin(dec);
       const apparentRa = Math.atan2(A, B) + precession.z;
       const apparentDec = Math.asin(clamp(C, -1, 1));
-      const hourAngle = lst - apparentRa;
-      const sinDec = Math.sin(apparentDec), cosDec = Math.cos(apparentDec);
-      const eastComponent = -cosDec * Math.sin(hourAngle);
-      const northComponent = sinDec * cosLat - cosDec * sinLat * Math.cos(hourAngle);
-      const upComponent = sinDec * sinLat + cosDec * cosLat * Math.cos(hourAngle);
-      const radius = STAR_FIELD_SHELL_RADIUS_M;
-      handle.position.x = cameraPosition.x + radius * (east.x * eastComponent + north.x * northComponent + up.x * upComponent);
-      handle.position.y = cameraPosition.y + radius * (east.y * eastComponent + north.y * northComponent + up.y * upComponent);
-      handle.position.z = cameraPosition.z + radius * (east.z * eastComponent + north.z * northComponent + up.z * upComponent);
+      const hourAngleFromGreenwich = apparentRa - gst;
+      const cosDec = Math.cos(apparentDec);
+      const direction = handle.direction;
+      direction.x = cosDec * Math.cos(hourAngleFromGreenwich);
+      direction.y = cosDec * Math.sin(hourAngleFromGreenwich);
+      direction.z = Math.sin(apparentDec);
+
+      // ECEF is Earth-centred; the star sphere does not follow camera translation.
+      handle.position.x = radius * direction.x;
+      handle.position.y = radius * direction.y;
+      handle.position.z = radius * direction.z;
+      // PointPrimitive clones positions on assignment; refresh both the halo and core.
+      handle.point.position = handle.position;
+      if (handle.haloPoint) handle.haloPoint.position = handle.position;
+
+      const wave = 0.5 + 0.5 * Math.sin(wallSeconds * handle.twinkleRate + handle.twinklePhase);
+      const shimmer = this.twinkleEnabled ? (0.72 + 0.28 * wave) : 1.0;
+      const sizePulse = this.twinkleEnabled ? (0.90 + 0.24 * wave) : 1.0;
       handle.point.show = this.starsVisible && starLayerVisible;
-      handle.point.color = handle.baseColor.withAlpha(handle.baseColor.alpha * nightFactor);
+      handle.point.pixelSize = handle.basePixelSize * sizePulse;
+      handle.point.color = handle.baseColor.withAlpha(handle.baseColor.alpha * nightFactor * shimmer);
+      if (handle.haloPoint) {
+        handle.haloPoint.show = this.starsVisible && starLayerVisible;
+        handle.haloPoint.pixelSize = handle.basePixelSize * (2.7 + 1.0 * wave);
+        handle.haloPoint.color = handle.baseColor.withAlpha(
+          this.twinkleEnabled ? nightFactor * (0.045 + 0.085 * wave) : nightFactor * 0.075,
+        );
+      }
     }
 
     for (const line of this.lineHandles) {
@@ -592,7 +677,6 @@ export class StarFieldOverlay {
         }
       }
     };
-    // Names are prioritized by brightness, then constellation labels, then numeric IDs.
 
     const candidates = this.labelHandles.filter((item) => {
       if (!starLayerVisible) return false;
@@ -605,30 +689,32 @@ export class StarFieldOverlay {
     });
     for (const item of this.labelHandles) item.label.show = false;
     for (const item of candidates) {
-      const handlePosition = item.kind === 'star' || item.kind === 'catalog-id'
+      let worldPosition: Cartesian3 | undefined;
+      const starPosition = item.kind === 'star' || item.kind === 'catalog-id'
         ? this.starPositions.get(item.starName ?? '')
         : undefined;
-      let worldPosition: Cartesian3;
-      if (handlePosition) {
-        worldPosition = handlePosition;
+      if (starPosition) {
+        worldPosition = starPosition;
       } else {
         const ra = item.raHours * HOUR;
         const dec = item.decDegrees * DEG;
         const alpha = ra + precession.zeta;
         const A = Math.cos(dec) * Math.sin(alpha);
-        const B = Math.cos(precession.theta) * Math.cos(dec) * Math.cos(alpha) - Math.sin(precession.theta) * Math.sin(dec);
-        const C = Math.sin(precession.theta) * Math.cos(dec) * Math.cos(alpha) + Math.cos(precession.theta) * Math.sin(dec);
+        const B = Math.cos(precession.theta) * Math.cos(dec) * Math.cos(alpha)
+          - Math.sin(precession.theta) * Math.sin(dec);
+        const C = Math.sin(precession.theta) * Math.cos(dec) * Math.cos(alpha)
+          + Math.cos(precession.theta) * Math.sin(dec);
         const apparentRa = Math.atan2(A, B) + precession.z;
         const apparentDec = Math.asin(clamp(C, -1, 1));
-        const hourAngle = lst - apparentRa;
-        const sinDec = Math.sin(apparentDec), cosDec = Math.cos(apparentDec);
-        const e = -cosDec * Math.sin(hourAngle);
-        const n = sinDec * cosLat - cosDec * sinLat * Math.cos(hourAngle);
-        const u = sinDec * sinLat + cosDec * cosLat * Math.cos(hourAngle);
+        const hourAngleFromGreenwich = apparentRa - gst;
+        const cosDec = Math.cos(apparentDec);
+        const x = cosDec * Math.cos(hourAngleFromGreenwich);
+        const y = cosDec * Math.sin(hourAngleFromGreenwich);
+        const z = Math.sin(apparentDec);
         worldPosition = new Cartesian3(
-          cameraPosition.x + STAR_FIELD_SHELL_RADIUS_M * (east.x * e + north.x * n + up.x * u),
-          cameraPosition.y + STAR_FIELD_SHELL_RADIUS_M * (east.y * e + north.y * n + up.y * u),
-          cameraPosition.z + STAR_FIELD_SHELL_RADIUS_M * (east.z * e + north.z * n + up.z * u),
+          radius * x,
+          radius * y,
+          radius * z,
         );
       }
       item.label.position = worldPosition;

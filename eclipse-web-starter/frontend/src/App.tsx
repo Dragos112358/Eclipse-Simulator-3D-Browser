@@ -1126,12 +1126,15 @@ export default function App() {
   const [showStarCatalogueIds, setShowStarCatalogueIds] = useState(false);
   const [showConstellationLines, setShowConstellationLines] = useState(true);
   const [showConstellationNames, setShowConstellationNames] = useState(false);
+  // STELLAR_SKY_TWINKLE_AND_OCCLUSION_V2
+  const [showStarTwinkle, setShowStarTwinkle] = useState(true);
   const [starCatalogMessage, setStarCatalogMessage] = useState('LOADING USER STAR CATALOGUE…');
   const showCatalogStarsRef = useRef(true);
   const showStarNamesRef = useRef(false);
   const showStarCatalogueIdsRef = useRef(false);
   const showConstellationLinesRef = useRef(true);
   const showConstellationNamesRef = useRef(false);
+  const showStarTwinkleRef = useRef(true);
   const starFieldOverlayRef = useRef<StarFieldOverlay | null>(null);
   const starsCsvInputRef = useRef<HTMLInputElement | null>(null);
   const constellationsCsvInputRef = useRef<HTMLInputElement | null>(null);
@@ -3800,11 +3803,13 @@ export default function App() {
         // camera-specific far plane as soon as both overlays are disabled.
         const skyGridVisible = skyGridOverlayRef.current?.isVisible() ?? false;
         const starFieldVisible = starFieldOverlayRef.current?.isVisible() ?? false;
-        const farPlane = (showUmbraConeRef.current || showPenumbraConeRef.current)
-          ? Math.max(baseFarPlane, 450_000_000)
-          : (skyGridVisible || starFieldVisible)
-            ? Math.max(baseFarPlane, STAR_FIELD_SHELL_RADIUS_M * 1.25, SKY_GRID_SHELL_RADIUS_M * 1.25)
-            : baseFarPlane;
+        // STELLAR_SKY_FAR_PLANE_COMBINED_V2
+        const farPlane = Math.max(
+          baseFarPlane,
+          (showUmbraConeRef.current || showPenumbraConeRef.current) ? 450_000_000 : 0,
+          skyGridVisible ? SKY_GRID_SHELL_RADIUS_M * 1.25 : 0,
+          starFieldVisible ? STAR_FIELD_SHELL_RADIUS_M * 1.25 : 0,
+        );
         if ('far' in camera.frustum && typeof camera.frustum.far === 'number') {
           camera.frustum.far = farPlane;
         }
@@ -3830,6 +3835,7 @@ export default function App() {
       // STELLAR_CATALOG_OVERLAY_V1 · render the bundled user catalogue as Cesium primitives.
       const starField = new StarFieldOverlay(viewer);
       starFieldOverlayRef.current = starField;
+      starField.setTwinkleEnabled(showStarTwinkleRef.current);
       starField.setStarsVisible(showCatalogStarsRef.current);
       starField.setStarNamesVisible(showStarNamesRef.current);
       starField.setCatalogueIdsVisible(showStarCatalogueIdsRef.current);
@@ -3843,10 +3849,10 @@ export default function App() {
           const extraConstellations = JSON.parse(localStorage.getItem(CONSTELLATION_EXTRA_STORAGE_KEY) ?? '{"segments":[],"groups":[]}') as { segments: StarConstellationSegment[]; groups: StarConstellationGroup[] };
           starField.setAdditionalStars(extraStars);
           starField.setAdditionalConstellations(extraConstellations.segments ?? [], extraConstellations.groups ?? []);
-          setStarCatalogMessage(`${stats.stars.toLocaleString()} STARS · ${stats.segments.toLocaleString()} CONSTELLATION SEGMENTS · ${stats.groups} LINE GROUPS · 50 KM SHELL`);
+          setStarCatalogMessage(`${stats.stars.toLocaleString()} STARS · ${stats.segments.toLocaleString()} CONSTELLATION SEGMENTS · ${stats.groups} LINE GROUPS · 100 MILLION KM EARTH-CENTRED SKY SPHERE`);
         } catch (storageError) {
           console.warn('[Stars] Could not restore locally imported catalogue additions:', storageError);
-          setStarCatalogMessage(`${stats.stars.toLocaleString()} STARS · ${stats.segments.toLocaleString()} CONSTELLATION SEGMENTS · 50 KM SHELL`);
+          setStarCatalogMessage(`${stats.stars.toLocaleString()} STARS · ${stats.segments.toLocaleString()} CONSTELLATION SEGMENTS · 100 MILLION KM EARTH-CENTRED SKY SPHERE`);
         }
       }).catch((catalogError) => {
         console.error('[Stars] User catalogue could not be loaded:', catalogError);
@@ -5808,7 +5814,7 @@ export default function App() {
             Both grids are drawn on a 50 km spherical shell centred on the live camera. The Earth occludes the far side;
             the azimuthal grid follows local ENU north and horizon, while Equatorial Z follows simulated UTC and local apparent sidereal time.
           </div>
-          <div className="solar-shadow-section-title">USER STAR CATALOGUE · STELLARIUM-STYLE DISPLAY</div>
+          <div className="solar-shadow-section-title">USER STAR CATALOGUE · EARTH-CENTRED CELESTIAL SPHERE</div>
           <label className="solar-shadow-toggle">
             <span className="solar-shadow-copy"><strong>Show Stars</strong><small>5,069 stars from the uploaded Stele.csv catalogue; colours follow B−V.</small></span>
             <input type="checkbox" checked={showCatalogStars} onChange={(event) => {
@@ -5818,7 +5824,16 @@ export default function App() {
               starFieldOverlayRef.current?.setStarsVisible(enabled);
             }}/>
           </label>
-          <label className="solar-shadow-toggle">
+                    <label className="solar-shadow-toggle">
+            <span className="solar-shadow-copy"><strong>Stellar Twinkle</strong><small>Subtle independent scintillation and soft halos for bright stars.</small></span>
+            <input type="checkbox" checked={showStarTwinkle} onChange={(event) => {
+              const enabled = event.target.checked;
+              showStarTwinkleRef.current = enabled;
+              setShowStarTwinkle(enabled);
+              starFieldOverlayRef.current?.setTwinkleEnabled(enabled);
+            }} />
+          </label>
+<label className="solar-shadow-toggle">
             <span className="solar-shadow-copy"><strong>Show Star Names</strong><small>Names from your catalogue, with overlap filtering to keep the sky readable.</small></span>
             <input type="checkbox" checked={showStarNames} onChange={(event) => {
               const enabled = event.target.checked;
@@ -5863,7 +5878,7 @@ export default function App() {
           </div>
           <div className="star-field-status" role="status">{starCatalogMessage}</div>
           <div className="solar-shadow-note">
-            The catalogue is placed on a 50 km camera-centred sky shell. Star positions use J2000 RA/Dec precessed to the simulated date and local apparent sidereal time. Stars and constellation figures fade in after civil twilight; the Earth occludes the far side.
+            The catalogue is placed on a 100 million km Earth-centred celestial sphere. Star positions use J2000 RA/Dec precessed to the simulated date and local apparent sidereal time. Ground observers retain twilight fading; orbital cameras keep stars visible. Globe and World Terrain depth testing hide stars and constellation lines behind the Earth and terrain.
           </div>
 
           <div className="solar-shadow-section-title">SOLAR ECLIPSE SHADOW VOLUMES</div>
