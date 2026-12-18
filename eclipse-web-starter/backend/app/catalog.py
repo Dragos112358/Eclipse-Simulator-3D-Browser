@@ -383,6 +383,8 @@ def parse_lunar_line(line: str, line_number: int) -> dict[str, Any] | None:
         "dur_p4p1": _placeholder_float(parts[10]),
         "dur_u4u1": _placeholder_float(parts[11]),
         "dur_u3u2": _placeholder_float(parts[12]),
+        # U3-U2 is the total lunar phase duration, in minutes, in the source catalogue.
+        "totality_duration_minutes": _placeholder_float(parts[12]),
         "p1": _placeholder_float(parts[13]),
         "u1": _placeholder_float(parts[14]),
         "u2": _placeholder_float(parts[15]),
@@ -434,24 +436,34 @@ def _format_solar_details(event: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# LUNAR_TOTALITY_DURATION_V1
 def _format_lunar_details(event: dict[str, Any]) -> dict[str, Any]:
+    # LUNAR_TOTALITY_DURATION_V1: the source catalogue defines U3-U2 in minutes.
     mag = event["pmag"] if event["type_number"] <= 2 else event["umag"]
     mag_label = "Pmag" if event["type_number"] <= 2 else "Umag"
+    stats = [
+        {"label": "DATE", "value": event["date_label"], "accent": "blue"},
+        {"label": "ECLIPSE TYPE", "value": event["type_label"], "accent": "red"},
+        {"label": "MAGNITUDE", "value": f"{mag_label} {mag:.4f}", "accent": "cyan"},
+        {"label": "SAROS CYCLE", "value": str(event["saros"]), "accent": "purple"},
+        {"label": "MAX LATITUDE (GE)", "value": f"{event['latitude']:.3f}°", "accent": "green"},
+        {"label": "MAX LONGITUDE (GE)", "value": f"{event['longitude']:.3f}°", "accent": "green"},
+        {"label": "DELTA T", "value": f"{event['delta_t_details_seconds']:.2f} s", "accent": "cyan"},
+    ]
+    totality_minutes = event.get("totality_duration_minutes", event.get("dur_u3u2"))
+    if event["type_number"] in (4, 5) and totality_minutes is not None:
+        stats.insert(3, {
+            "label": "TOTALITY DURATION (U2-U3)",
+            "value": f"{float(totality_minutes):.1f} min",
+            "accent": "red",
+        })
     return {
         "title": event["name"],
         "kind": "lunar",
         "eclipse_type": event["type_label"],
         "date": event["date_label"],
         "time_utc": event["utc_label"],
-        "stats": [
-            {"label": "DATE", "value": event["date_label"], "accent": "blue"},
-            {"label": "ECLIPSE TYPE", "value": event["type_label"], "accent": "red"},
-            {"label": "MAGNITUDE", "value": f"{mag_label} {mag:.4f}", "accent": "cyan"},
-            {"label": "SAROS CYCLE", "value": str(event["saros"]), "accent": "purple"},
-            {"label": "MAX LATITUDE (GE)", "value": f"{event['latitude']:.3f}°", "accent": "green"},
-            {"label": "MAX LONGITUDE (GE)", "value": f"{event['longitude']:.3f}°", "accent": "green"},
-            {"label": "DELTA T", "value": f"{event['delta_t_details_seconds']:.2f} s", "accent": "cyan"},
-        ],
+        "stats": stats,
         "visibility_note": "A lunar eclipse is visible from the night hemisphere of Earth, wherever the Moon is above the horizon.",
         "cities_available": False,
         "cities_note": "The original desktop widget obtains the city visibility table through its legacy UDP city service. The current FastAPI adapter does not expose that service yet, so no city rows are fabricated.",

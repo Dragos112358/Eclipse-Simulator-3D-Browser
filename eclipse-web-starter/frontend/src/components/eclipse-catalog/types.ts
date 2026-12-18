@@ -27,6 +27,8 @@ export type EclipseCatalogEvent = {
   gamma: number;
   latitude: number;
   longitude: number;
+  /** Original lunar-catalogue U3-U2 duration, in minutes (totality only). */
+  totality_duration_minutes?: number | null;
   delta_t_seconds: number;
   local_type?: string;
 };

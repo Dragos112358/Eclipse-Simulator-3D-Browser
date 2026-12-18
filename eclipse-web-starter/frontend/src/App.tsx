@@ -4279,32 +4279,6 @@ export default function App() {
     }
   };
 
-  const handleCatalogView = useCallback((event: EclipseCatalogEvent) => {
-    const eventDate = new Date(0);
-    eventDate.setUTCFullYear(event.year, event.month - 1, event.day);
-    eventDate.setUTCHours(event.hour_utc, event.minute_utc, event.second_utc, 0);
-
-    const viewer = viewerRef.current;
-    if (viewer && !viewer.isDestroyed()) {
-      viewer.clock.currentTime = JulianDate.fromDate(eventDate);
-      viewer.clock.shouldAnimate = false;
-      clockPlayingRef.current = false;
-      setPlaying(false);
-    }
-
-    // Keep the existing calculator date input usable for Common Era dates.
-    // Ancient/future astronomical years remain selectable in the catalogue,
-    // while no drone coordinates or movement state are changed by VIEW.
-    if (event.year >= 1 && event.year <= 9999) {
-      setDate(`${String(event.year).padStart(4, '0')}-${String(event.month).padStart(2, '0')}-${String(event.day).padStart(2, '0')}`);
-    }
-    setHour(String(event.hour_utc));
-    setMinute(String(event.minute_utc));
-    const timeLabel = `${event.date_label} · ${event.utc_label}`;
-    setSimulationTime(timeLabel);
-    setMapNotice(`Simulation time set to ${event.name} · ${timeLabel}. Drone position and flight controls were left unchanged.`);
-  }, []);
-
   const handleCityTeleport = useCallback((event: EclipseCatalogEvent, city: EclipseCityRow) => {
     const lat = Number(city.latitude);
     const lon = wrapLongitude(Number(city.longitude));
@@ -4369,7 +4343,8 @@ export default function App() {
     droneAltitudeOffsetRef.current = retainedReferenceOffset;
     state.altitude = groundFallback + retainedReferenceOffset;
 
-    // Switch to the chase camera and aim it at the Sun at this city's local maximum.
+    // Point the observation camera at the eclipsed body. For lunar events,
+    // use the same DE440 topocentric solution as the live celestial engine.
     orbitalMotionRef.current = null;
     cameraModeRef.current = 'ground';
     setCameraMode('ground');
@@ -4381,6 +4356,47 @@ export default function App() {
         DRONE_LOOK_PITCH_MIN_RAD,
         DRONE_LOOK_PITCH_MAX_RAD,
       );
+    } else if (event.year >= 1550 && event.year <= 2650) {
+      void calculateCelestialPositions({
+        year: event.year,
+        month: event.month,
+        day: event.day,
+        hour: utcHour,
+        minute: utcMinute,
+        second: utcSecond,
+        latitude: lat,
+        longitude: lon,
+        elevation_m: groundFallback,
+      }).then((positions) => {
+        const moon = positions.bodies.Moon;
+        const liveState = droneStateRef.current;
+        if (
+          ticket !== cityTeleportRequestIdRef.current ||
+          viewerRef.current !== currentViewer ||
+          currentViewer.isDestroyed() ||
+          !liveState ||
+          !moon ||
+          !Number.isFinite(moon.azimuth_deg) ||
+          !Number.isFinite(moon.altitude_deg)
+        ) return;
+        liveState.heading = CesiumMath.toRadians(moon.azimuth_deg);
+        liveState.pitch = clamp(
+          CesiumMath.toRadians(moon.altitude_deg) - CesiumMath.toRadians(GROUND_CAMERA_PITCH_DEG),
+          DRONE_LOOK_PITCH_MIN_RAD,
+          DRONE_LOOK_PITCH_MAX_RAD,
+        );
+        setDroneTelemetry((current) => ({
+          ...current,
+          heading: (Math.round(CesiumMath.toDegrees(liveState.heading)) + 360) % 360,
+        }));
+        setMapNotice(`At ${city.city}, ${city.country} · ${utcLabel} UTC · camera aimed at the eclipsed Moon.`);
+        currentViewer.scene.requestRender();
+      }).catch((directionError) => {
+        console.warn('[Eclipse] Could not resolve the Moon camera direction:', directionError);
+        if (ticket === cityTeleportRequestIdRef.current) {
+          setMapNotice(`At ${city.city}, ${city.country} · ${utcLabel} UTC. Moon direction could not be calculated; the observer was moved to the sub-lunar point.`);
+        }
+      });
     }
 
     const shownElevation = groundFallback.toFixed(1);
@@ -4405,7 +4421,9 @@ export default function App() {
     setEclipsePanelOpen(false);
     setEclipseCalculatorOpen(false);
     setMainMenuOpen(false);
-    setMapNotice(`Teleported to ${city.city}, ${city.country}. Simulation set to local maximum at ${utcLabel} UTC; camera aimed at the Sun.`);
+    setMapNotice(event.kind === 'solar'
+      ? `Teleported to ${city.city}, ${city.country}. Simulation set to global maximum at ${utcLabel} UTC; camera aimed at the Sun.`
+      : `Teleported to ${city.city}, ${city.country}. Simulation set to lunar maximum at ${utcLabel} UTC; resolving the Moon camera direction…`);
 
     currentViewer.entities.removeById('eclipse-observer');
     const provider = terrainProviderRef.current;
@@ -4430,7 +4448,9 @@ export default function App() {
           ...current,
           absoluteAltitude: groundHeight + droneAltitudeOffsetRef.current,
         }));
-        setMapNotice(`At ${city.city}, ${city.country} · ${utcLabel} UTC · terrain ${groundHeight.toFixed(1)} m WGS84. Camera is aimed at the Sun.`);
+        if (event.kind === 'solar') {
+          setMapNotice(`At ${city.city}, ${city.country} · ${utcLabel} UTC · terrain ${groundHeight.toFixed(1)} m WGS84. Camera is aimed at the Sun.`);
+        }
         currentViewer.scene.requestRender();
       }).catch((sampleError) => {
         console.warn('[Drone] City teleport terrain refinement failed; using the city dataset elevation.', sampleError);
@@ -4443,6 +4463,36 @@ export default function App() {
     }
     currentViewer.scene.requestRender();
   }, []);
+
+  // ECLIPSE_CATALOG_VIEW_MAXIMUM_V2
+  // VIEW moves to the catalogue's global eclipse maximum: the central solar
+  // maximum point or the sub-lunar point for a lunar eclipse.
+  const handleCatalogView = useCallback((event: EclipseCatalogEvent) => {
+    const latitude = Number(event.latitude);
+    const longitude = Number(event.longitude);
+    if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90 || !Number.isFinite(longitude)) {
+      setMapNotice(`Cannot view ${event.name}: the catalogue's global maximum coordinates are invalid.`);
+      return;
+    }
+
+    const isTotalLunar = event.kind === 'lunar' && (event.type_number ?? 0) >= 4;
+    const isTotalSolar = event.kind === 'solar' && event.eclipse_type === 'total';
+    const syntheticCity: EclipseCityRow = {
+      rank: 1,
+      city: event.kind === 'solar' ? 'Greatest eclipse' : 'Sub-lunar point',
+      country: 'Global maximum',
+      latitude,
+      longitude: wrapLongitude(longitude),
+      altitude_m: 0,
+      magnitude: event.magnitude,
+      offset_minutes: 0,
+      max_utc_hour: event.hour_decimal_utc,
+      flags: (isTotalLunar || isTotalSolar) ? 2 : 1,
+      central: true,
+      total: isTotalLunar || isTotalSolar,
+    };
+    handleCityTeleport(event, syntheticCity);
+  }, [handleCityTeleport]);
 
   const handleApplyLocationPlacement = useCallback((location: { latitude: number; longitude: number; elevation_m: number }) => {
     const currentViewer = viewerRef.current;

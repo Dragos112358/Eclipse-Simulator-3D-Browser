@@ -472,7 +472,13 @@ export function EclipseCatalog({ open, observer, onClose, onOpenCalculator, onVi
                     <div className={`lunar-row-accent lunar-${event.type_number ?? 0}`}/>
                     <div className="lunar-date-cell"><strong>{event.date_label}</strong></div>
                     <div className="lunar-type-cell"><span className={`eclipse-type-badge lunar-badge-${event.type_number ?? 0}`}>{event.type_label}</span></div>
-                    <div className="lunar-magnitude-cell"><strong>{formatMagnitude(event)}</strong><small>MAGNITUDE</small></div>
+                    <div className="lunar-magnitude-cell">
+                      <strong>{formatMagnitude(event)}</strong>
+                      <small>MAGNITUDE</small>
+                      {event.totality_duration_minutes != null && Number.isFinite(event.totality_duration_minutes) && (
+                        <small className="lunar-totality-duration">TOTALITY · {event.totality_duration_minutes.toFixed(1)} MIN</small>
+                      )}
+                    </div>
                     <div className="catalog-row-actions">
                       <button type="button" className="catalog-action-view" onClick={() => onView(event)}>VIEW</button>
                       <button type="button" className="catalog-action-saros" onClick={() => applySaros(event)}>VIEW SAROS CYCLE</button>

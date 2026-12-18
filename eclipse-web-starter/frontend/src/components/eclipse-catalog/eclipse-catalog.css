@@ -174,6 +174,7 @@
 .lunar-magnitude-cell { text-align: center; }
 .lunar-magnitude-cell strong { display: block; color: #52d0e4; font: 700 14px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .lunar-magnitude-cell small { display: block; margin-top: 4px; color: #75828c; font: 8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: .1em; }
+.lunar-magnitude-cell small.lunar-totality-duration { margin-top: 6px; color: #f08a7f; font-weight: 800; letter-spacing: .055em; }
 .catalog-error { flex: 0 0 auto; padding: 8px 16px; border-top: 1px solid #743c42; background: #351d21; color: #ffc0c5; font: 11px/1.4 "Segoe UI", Arial, sans-serif; }
 .eclipse-catalog-footer { flex: 0 0 auto; min-height: 53px; padding: 9px 17px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid #2a2e32; background: #17191b; }
 .eclipse-catalog-footer > div { color: #6d7983; font: 8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: .09em; }
