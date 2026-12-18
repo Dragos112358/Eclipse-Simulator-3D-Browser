@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
   Cartesian2,
   Cartesian3,
@@ -36,6 +36,7 @@ import {
 import { calculateCelestialPositions, calculateLocal, calculatePath, type CelestialBodyPosition, type EclipseResult } from './api';
 import { SolarEclipseShadowCones } from './solar-eclipse-cones';
 import { SkyGridOverlay, SKY_GRID_SHELL_RADIUS_M } from './sky-grid';
+import { StarFieldOverlay, STAR_FIELD_SHELL_RADIUS_M, parseStarCatalogCsv, parseConstellationCsv, STAR_EXTRA_STORAGE_KEY, CONSTELLATION_EXTRA_STORAGE_KEY, type StarCatalogEntry, type StarConstellationSegment, type StarConstellationGroup } from './star-field';
 import './eclipse-path-map.css';
 import { EclipseCatalog } from './components/eclipse-catalog/EclipseCatalog';
 import { LocationPlacement } from './components/location-placement/LocationPlacement';
@@ -1119,6 +1120,21 @@ export default function App() {
   const showAzimuthalSkyGridRef = useRef(false);
   const showEquatorialSkyGridRef = useRef(false);
   const skyGridOverlayRef = useRef<SkyGridOverlay | null>(null);
+  // STELLAR_CATALOG_OVERLAY_V1 · defaults mirror the reference Overlays panel.
+  const [showCatalogStars, setShowCatalogStars] = useState(true);
+  const [showStarNames, setShowStarNames] = useState(false);
+  const [showStarCatalogueIds, setShowStarCatalogueIds] = useState(false);
+  const [showConstellationLines, setShowConstellationLines] = useState(true);
+  const [showConstellationNames, setShowConstellationNames] = useState(false);
+  const [starCatalogMessage, setStarCatalogMessage] = useState('LOADING USER STAR CATALOGUE…');
+  const showCatalogStarsRef = useRef(true);
+  const showStarNamesRef = useRef(false);
+  const showStarCatalogueIdsRef = useRef(false);
+  const showConstellationLinesRef = useRef(true);
+  const showConstellationNamesRef = useRef(false);
+  const starFieldOverlayRef = useRef<StarFieldOverlay | null>(null);
+  const starsCsvInputRef = useRef<HTMLInputElement | null>(null);
+  const constellationsCsvInputRef = useRef<HTMLInputElement | null>(null);
   const astronomicalTelemetryOpenRef = useRef(false);
   const astronomicalTelemetryTargetRef = useRef<string | null>(null);
   const [localCircumstancesOpen, setLocalCircumstancesOpen] = useState(false);
@@ -2208,6 +2224,63 @@ export default function App() {
     if (viewer.clock.shouldAnimate) setClockSpeed('pause');
     else setClockSpeed('forward');
   }, [setClockSpeed]);
+
+  const handleStarCatalogCsvImport = async (event: ChangeEvent<HTMLInputElement>) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      const imported = parseStarCatalogCsv(await file.text());
+      const stored = JSON.parse(localStorage.getItem(STAR_EXTRA_STORAGE_KEY) ?? '[]') as StarCatalogEntry[];
+      const merged = new Map<string, StarCatalogEntry>();
+      for (const star of [...stored, ...imported]) merged.set(star.name, star);
+      const values = [...merged.values()];
+      localStorage.setItem(STAR_EXTRA_STORAGE_KEY, JSON.stringify(values));
+      starFieldOverlayRef.current?.setAdditionalStars(values);
+      setStarCatalogMessage(`IMPORTED ${imported.length} STAR ROWS · ${values.length} CUSTOM STARS SAVED LOCALLY`);
+    } catch (error) {
+      setStarCatalogMessage(`STAR CSV ERROR · ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      input.value = '';
+    }
+  };
+
+  const handleConstellationCsvImport = async (event: ChangeEvent<HTMLInputElement>) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      const storedStars = JSON.parse(localStorage.getItem(STAR_EXTRA_STORAGE_KEY) ?? '[]') as StarCatalogEntry[];
+      const knownNames = new Set([...(starFieldOverlayRef.current?.getStarNames() ?? []), ...storedStars.map((star) => star.name)]);
+      const parsed = parseConstellationCsv(await file.text(), knownNames);
+      const storedSegments = JSON.parse(localStorage.getItem(CONSTELLATION_EXTRA_STORAGE_KEY) ?? '{"segments":[],"groups":[]}') as { segments: StarConstellationSegment[]; groups: StarConstellationGroup[] };
+      const segmentKey = (segment: StarConstellationSegment) => [segment.a, segment.b].sort().join('|');
+      const mergedSegments = new Map<string, StarConstellationSegment>();
+      for (const segment of [...storedSegments.segments, ...parsed.segments]) mergedSegments.set(segmentKey(segment), segment);
+      const groupMap = new Map<string, StarConstellationGroup>();
+      for (const group of [...storedSegments.groups, ...parsed.groups]) groupMap.set(group.id, group);
+      const extra = { segments: [...mergedSegments.values()], groups: [...groupMap.values()] };
+      localStorage.setItem(CONSTELLATION_EXTRA_STORAGE_KEY, JSON.stringify(extra));
+      starFieldOverlayRef.current?.setAdditionalConstellations(extra.segments, extra.groups);
+      setStarCatalogMessage(`IMPORTED ${parsed.segments.length} CONSTELLATION SEGMENTS · ${extra.groups.length} CUSTOM GROUPS · ${parsed.unresolved} UNRESOLVED ROWS`);
+    } catch (error) {
+      setStarCatalogMessage(`CONSTELLATION CSV ERROR · ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      input.value = '';
+    }
+  };
+
+  const clearImportedStarData = () => {
+    try {
+      localStorage.removeItem(STAR_EXTRA_STORAGE_KEY);
+      localStorage.removeItem(CONSTELLATION_EXTRA_STORAGE_KEY);
+    } catch (storageError) {
+      console.warn('[Stars] Browser storage could not be cleared:', storageError);
+    }
+    starFieldOverlayRef.current?.setAdditionalStars([]);
+    starFieldOverlayRef.current?.setAdditionalConstellations([], []);
+    setStarCatalogMessage('IMPORTED ADDITIONS CLEARED · BUILT-IN 5,069-STAR CATALOGUE RETAINED');
+  };
 
   useEffect(() => {
     const host = globeHost.current;
@@ -3726,10 +3799,11 @@ export default function App() {
         // the far clip only while they are enabled; restore the normal
         // camera-specific far plane as soon as both overlays are disabled.
         const skyGridVisible = skyGridOverlayRef.current?.isVisible() ?? false;
+        const starFieldVisible = starFieldOverlayRef.current?.isVisible() ?? false;
         const farPlane = (showUmbraConeRef.current || showPenumbraConeRef.current)
           ? Math.max(baseFarPlane, 450_000_000)
-          : skyGridVisible
-            ? Math.max(baseFarPlane, SKY_GRID_SHELL_RADIUS_M * 1.25)
+          : (skyGridVisible || starFieldVisible)
+            ? Math.max(baseFarPlane, STAR_FIELD_SHELL_RADIUS_M * 1.25, SKY_GRID_SHELL_RADIUS_M * 1.25)
             : baseFarPlane;
         if ('far' in camera.frustum && typeof camera.frustum.far === 'number') {
           camera.frustum.far = farPlane;
@@ -3752,6 +3826,32 @@ export default function App() {
       skyGridOverlayRef.current = new SkyGridOverlay(viewer);
       skyGridOverlayRef.current.setAzimuthalVisible(showAzimuthalSkyGridRef.current);
       skyGridOverlayRef.current.setEquatorialVisible(showEquatorialSkyGridRef.current);
+
+      // STELLAR_CATALOG_OVERLAY_V1 · render the bundled user catalogue as Cesium primitives.
+      const starField = new StarFieldOverlay(viewer);
+      starFieldOverlayRef.current = starField;
+      starField.setStarsVisible(showCatalogStarsRef.current);
+      starField.setStarNamesVisible(showStarNamesRef.current);
+      starField.setCatalogueIdsVisible(showStarCatalogueIdsRef.current);
+      starField.setConstellationLinesVisible(showConstellationLinesRef.current);
+      starField.setConstellationNamesVisible(showConstellationNamesRef.current);
+      const publicBase = import.meta.env.BASE_URL.endsWith('/') ? import.meta.env.BASE_URL : `${import.meta.env.BASE_URL}/`;
+      void starField.loadCatalog(`${publicBase}astronomy/stars.json`, `${publicBase}astronomy/constellations.json`).then((stats) => {
+        if (!activeViewer()) return;
+        try {
+          const extraStars = JSON.parse(localStorage.getItem(STAR_EXTRA_STORAGE_KEY) ?? '[]') as StarCatalogEntry[];
+          const extraConstellations = JSON.parse(localStorage.getItem(CONSTELLATION_EXTRA_STORAGE_KEY) ?? '{"segments":[],"groups":[]}') as { segments: StarConstellationSegment[]; groups: StarConstellationGroup[] };
+          starField.setAdditionalStars(extraStars);
+          starField.setAdditionalConstellations(extraConstellations.segments ?? [], extraConstellations.groups ?? []);
+          setStarCatalogMessage(`${stats.stars.toLocaleString()} STARS · ${stats.segments.toLocaleString()} CONSTELLATION SEGMENTS · ${stats.groups} LINE GROUPS · 50 KM SHELL`);
+        } catch (storageError) {
+          console.warn('[Stars] Could not restore locally imported catalogue additions:', storageError);
+          setStarCatalogMessage(`${stats.stars.toLocaleString()} STARS · ${stats.segments.toLocaleString()} CONSTELLATION SEGMENTS · 50 KM SHELL`);
+        }
+      }).catch((catalogError) => {
+        console.error('[Stars] User catalogue could not be loaded:', catalogError);
+        if (activeViewer()) setStarCatalogMessage(`STAR CATALOGUE LOAD FAILED · ${catalogError instanceof Error ? catalogError.message : String(catalogError)}`);
+      });
 
       onClockTick = () => {
         if (!activeViewer()) return;
@@ -3868,6 +3968,8 @@ export default function App() {
       solarEclipseShadowRef.current = null;
       skyGridOverlayRef.current?.destroy();
       skyGridOverlayRef.current = null;
+      starFieldOverlayRef.current?.destroy();
+      starFieldOverlayRef.current = null;
       if (viewer && !viewer.isDestroyed()) viewer.destroy();
       viewerRef.current = null;
       terrainProviderRef.current = null;
@@ -5706,6 +5808,64 @@ export default function App() {
             Both grids are drawn on a 50 km spherical shell centred on the live camera. The Earth occludes the far side;
             the azimuthal grid follows local ENU north and horizon, while Equatorial Z follows simulated UTC and local apparent sidereal time.
           </div>
+          <div className="solar-shadow-section-title">USER STAR CATALOGUE · STELLARIUM-STYLE DISPLAY</div>
+          <label className="solar-shadow-toggle">
+            <span className="solar-shadow-copy"><strong>Show Stars</strong><small>5,069 stars from the uploaded Stele.csv catalogue; colours follow B−V.</small></span>
+            <input type="checkbox" checked={showCatalogStars} onChange={(event) => {
+              const enabled = event.target.checked;
+              showCatalogStarsRef.current = enabled;
+              setShowCatalogStars(enabled);
+              starFieldOverlayRef.current?.setStarsVisible(enabled);
+            }}/>
+          </label>
+          <label className="solar-shadow-toggle">
+            <span className="solar-shadow-copy"><strong>Show Star Names</strong><small>Names from your catalogue, with overlap filtering to keep the sky readable.</small></span>
+            <input type="checkbox" checked={showStarNames} onChange={(event) => {
+              const enabled = event.target.checked;
+              showStarNamesRef.current = enabled;
+              setShowStarNames(enabled);
+              starFieldOverlayRef.current?.setStarNamesVisible(enabled);
+            }}/>
+          </label>
+          <label className="solar-shadow-toggle">
+            <span className="solar-shadow-copy"><strong>Show Catalogue IDs</strong><small>Optional numeric IDs for all 4,689 unnamed catalogue entries, filtered to avoid label collisions.</small></span>
+            <input type="checkbox" checked={showStarCatalogueIds} onChange={(event) => {
+              const enabled = event.target.checked;
+              showStarCatalogueIdsRef.current = enabled;
+              setShowStarCatalogueIds(enabled);
+              starFieldOverlayRef.current?.setCatalogueIdsVisible(enabled);
+            }}/>
+          </label>
+          <label className="solar-shadow-toggle">
+            <span className="solar-shadow-copy"><strong>Constellation Lines</strong><small>All 672 segments from Constelatii.csv, connected to the supplied star positions.</small></span>
+            <input type="checkbox" checked={showConstellationLines} onChange={(event) => {
+              const enabled = event.target.checked;
+              showConstellationLinesRef.current = enabled;
+              setShowConstellationLines(enabled);
+              starFieldOverlayRef.current?.setConstellationLinesVisible(enabled);
+            }}/>
+          </label>
+          <label className="solar-shadow-toggle">
+            <span className="solar-shadow-copy"><strong>Show Constellation Names</strong><small>Names of the 88 connected line groups; composite groups keep both traditional names.</small></span>
+            <input type="checkbox" checked={showConstellationNames} onChange={(event) => {
+              const enabled = event.target.checked;
+              showConstellationNamesRef.current = enabled;
+              setShowConstellationNames(enabled);
+              starFieldOverlayRef.current?.setConstellationNamesVisible(enabled);
+            }}/>
+          </label>
+          <div className="star-field-import-actions">
+            <button type="button" onClick={() => starsCsvInputRef.current?.click()}>IMPORT STARS CSV</button>
+            <button type="button" onClick={() => constellationsCsvInputRef.current?.click()}>IMPORT CONSTELLATION CSV</button>
+            <button type="button" className="star-field-clear-button" onClick={clearImportedStarData}>CLEAR IMPORTS</button>
+            <input ref={starsCsvInputRef} className="star-field-file-input" type="file" accept=".csv,text/csv" onChange={handleStarCatalogCsvImport}/>
+            <input ref={constellationsCsvInputRef} className="star-field-file-input" type="file" accept=".csv,text/csv" onChange={handleConstellationCsvImport}/>
+          </div>
+          <div className="star-field-status" role="status">{starCatalogMessage}</div>
+          <div className="solar-shadow-note">
+            The catalogue is placed on a 50 km camera-centred sky shell. Star positions use J2000 RA/Dec precessed to the simulated date and local apparent sidereal time. Stars and constellation figures fade in after civil twilight; the Earth occludes the far side.
+          </div>
+
           <div className="solar-shadow-section-title">SOLAR ECLIPSE SHADOW VOLUMES</div>
           <label className="solar-shadow-toggle">
             <span className="solar-shadow-copy">

@@ -735,3 +735,41 @@
     transform: none;
   }
 }
+
+
+/* STELLAR_CATALOG_OVERLAY_V1 · star/constellation CSV import controls. */
+.star-field-import-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 11px 2px 4px;
+}
+.star-field-import-actions button {
+  min-height: 31px;
+  padding: 0 10px;
+  border: 1px solid rgba(112, 218, 222, .42);
+  border-radius: 3px;
+  background: rgba(30, 66, 83, .78);
+  color: #d9f7fb;
+  cursor: pointer;
+  font: 800 9px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  letter-spacing: .045em;
+}
+.star-field-import-actions button:hover { background: rgba(45, 99, 120, .95); }
+.star-field-import-actions .star-field-clear-button {
+  border-color: rgba(213, 122, 91, .42);
+  background: rgba(83, 43, 42, .72);
+  color: #ffd9ca;
+}
+.star-field-import-actions .star-field-clear-button:hover { background: rgba(115, 55, 48, .9); }
+.star-field-file-input { display: none; }
+.star-field-status {
+  margin: 7px 2px 3px;
+  color: #8fe6d7;
+  font: 800 8px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  letter-spacing: .055em;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 640px) {
+  .star-field-import-actions button { flex: 1 1 130px; }
+}
