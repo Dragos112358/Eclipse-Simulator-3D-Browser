@@ -279,7 +279,9 @@ const GROUND_CAMERA_MIN_PITCH_DEG = -85;
 const GROUND_CAMERA_MAX_PITCH_DEG = 89;
 // Mouse-look sensitivity in radians per pixel. A larger value makes vertical
 // inspection easier without translating the drone or changing optical FOV.
-const DRONE_LOOK_PITCH_SENSITIVITY = 0.0035;
+const DRONE_LOOK_PITCH_SENSITIVITY = 0.0009;
+const DRONE_LOOK_YAW_SENSITIVITY = 0.00065;
+const OVERHEAD_MAP_MAX_METRES_PER_PIXEL = 1_000;
 const DRONE_LOOK_PITCH_MIN_RAD = -1.35;
 const DRONE_LOOK_PITCH_MAX_RAD = 1.76;
 const OVERHEAD_CAMERA_HEIGHT_M = 850;
@@ -1006,7 +1008,7 @@ export default function App() {
   const cameraAnchorInverseRef = useRef<Matrix4 | null>(null);
   const droneReferenceElevationRef = useRef(227);
   const droneAltitudeOffsetRef = useRef(DRONE_START_REFERENCE_OFFSET_M);
-  const dronePointerRef = useRef({ active: false, dx: 0, dy: 0 });
+  const dronePointerRef = useRef({ active: false, dx: 0, dy: 0, lastX: 0, lastY: 0 });
   // OVERHEAD_CAMERA_PAN_ZOOM_V1 · map drag state; separate from flight look.
   const overheadPanRef = useRef({ active: false, lastX: 0, lastY: 0, moved: false, startX: 0, startY: 0, startLatitude: 0, startLongitude: 0 });
   const requestIdRef = useRef(0);
@@ -1128,6 +1130,8 @@ export default function App() {
   const [showConstellationNames, setShowConstellationNames] = useState(false);
   // STELLAR_SKY_TWINKLE_AND_OCCLUSION_V2
   const [showStarTwinkle, setShowStarTwinkle] = useState(true);
+  // STELLAR_GLOW_AND_DRAG_DAMPING_V3
+  const [starGlowMultiplier, setStarGlowMultiplier] = useState(1000);
   const [starCatalogMessage, setStarCatalogMessage] = useState('LOADING USER STAR CATALOGUE…');
   const showCatalogStarsRef = useRef(true);
   const showStarNamesRef = useRef(false);
@@ -1135,6 +1139,7 @@ export default function App() {
   const showConstellationLinesRef = useRef(true);
   const showConstellationNamesRef = useRef(false);
   const showStarTwinkleRef = useRef(true);
+  const starGlowMultiplierRef = useRef(1000);
   const starFieldOverlayRef = useRef<StarFieldOverlay | null>(null);
   const starsCsvInputRef = useRef<HTMLInputElement | null>(null);
   const constellationsCsvInputRef = useRef<HTMLInputElement | null>(null);
@@ -2650,6 +2655,8 @@ export default function App() {
         dronePointerRef.current.active = true;
         dronePointerRef.current.dx = 0;
         dronePointerRef.current.dy = 0;
+        dronePointerRef.current.lastX = event.clientX;
+        dronePointerRef.current.lastY = event.clientY;
         host.setPointerCapture?.(event.pointerId);
       };
       onPointerMove = (event) => {
@@ -2698,7 +2705,10 @@ export default function App() {
             OVERHEAD_CAMERA_MIN_HEIGHT_M,
             overheadCameraHeightRef.current + observerHeightAboveGround,
           );
-          const metresPerPixel = (2 * cameraHeight * Math.tan(verticalFov / 2)) / canvasHeight;
+          const rawMetresPerPixel = (2 * cameraHeight * Math.tan(verticalFov / 2)) / canvasHeight;
+          // At million-kilometre zoom, raw metres/pixel is astronomical and a
+          // tiny mouse drag can sweep the observer around the whole Earth.
+          const metresPerPixel = Math.min(rawMetresPerPixel, OVERHEAD_MAP_MAX_METRES_PER_PIXEL);
 
           // Dragging the map right moves the observer west; dragging down moves
           // the observer north. Use a geodesic step so large zoom levels and
@@ -2736,8 +2746,15 @@ export default function App() {
         }
 
         if (!dronePointerRef.current.active || event.buttons === 0) return;
-        dronePointerRef.current.dx += event.movementX;
-        dronePointerRef.current.dy += event.movementY;
+        // PointerEvent.movementX/Y can be reported in device pixels by some
+        // browser/OS combinations. Deltas from clientX/Y are always CSS pixels.
+        const pointerState = dronePointerRef.current;
+        const cssDx = event.clientX - pointerState.lastX;
+        const cssDy = event.clientY - pointerState.lastY;
+        pointerState.lastX = event.clientX;
+        pointerState.lastY = event.clientY;
+        pointerState.dx += clamp(cssDx, -120, 120);
+        pointerState.dy += clamp(cssDy, -120, 120);
       };
       onPointerUp = () => {
         dronePointerRef.current.active = false;
@@ -3138,7 +3155,7 @@ export default function App() {
             state.velocityUp = Cartesian3.dot(earthFixedInertialVelocity, up);
             const orbitalTrackHeading = Math.atan2(state.velocityEast, state.velocityNorth);
             if (dronePointerRef.current.active) {
-              orbitalMotion.lookYawOffsetRad += dronePointerRef.current.dx * 0.0025 * mouseSensitivityRef.current;
+              orbitalMotion.lookYawOffsetRad += dronePointerRef.current.dx * DRONE_LOOK_YAW_SENSITIVITY * mouseSensitivityRef.current;
               orbitalMotion.lookPitchRad = clamp(
                 orbitalMotion.lookPitchRad - dronePointerRef.current.dy * DRONE_LOOK_PITCH_SENSITIVITY * mouseSensitivityRef.current,
                 CesiumMath.toRadians(-89),
@@ -3270,7 +3287,7 @@ export default function App() {
           state.altitude = droneReferenceElevationRef.current + droneAltitudeOffsetRef.current;
 
           if (dronePointerRef.current.active) {
-            state.heading = (state.heading + dronePointerRef.current.dx * 0.0025 * mouseSensitivityRef.current) % (Math.PI * 2);
+            state.heading = (state.heading + dronePointerRef.current.dx * DRONE_LOOK_YAW_SENSITIVITY * mouseSensitivityRef.current) % (Math.PI * 2);
             state.pitch = clamp(state.pitch - dronePointerRef.current.dy * DRONE_LOOK_PITCH_SENSITIVITY * mouseSensitivityRef.current, DRONE_LOOK_PITCH_MIN_RAD, DRONE_LOOK_PITCH_MAX_RAD);
             dronePointerRef.current.dx = 0;
             dronePointerRef.current.dy = 0;
@@ -3836,6 +3853,7 @@ export default function App() {
       const starField = new StarFieldOverlay(viewer);
       starFieldOverlayRef.current = starField;
       starField.setTwinkleEnabled(showStarTwinkleRef.current);
+      starField.setStarGlowMultiplier(starGlowMultiplierRef.current);
       starField.setStarsVisible(showCatalogStarsRef.current);
       starField.setStarNamesVisible(showStarNamesRef.current);
       starField.setCatalogueIdsVisible(showStarCatalogueIdsRef.current);
@@ -5833,6 +5851,16 @@ export default function App() {
               starFieldOverlayRef.current?.setTwinkleEnabled(enabled);
             }} />
           </label>
+<div className="star-glow-control">
+  <div className="star-glow-control-heading"><strong>Star Glow Multiplier</strong><output>{starGlowMultiplier.toLocaleString()}</output></div>
+  <input className="star-glow-range" type="range" min={10} max={10000} step={10} value={starGlowMultiplier} onChange={(event) => {
+    const value = Number(event.target.value);
+    starGlowMultiplierRef.current = value;
+    setStarGlowMultiplier(value);
+    starFieldOverlayRef.current?.setStarGlowMultiplier(value);
+  }} />
+  <small>Linear 2.512<sup>−Mag</sup> brightness · emissive tone mapping</small>
+</div>
 <label className="solar-shadow-toggle">
             <span className="solar-shadow-copy"><strong>Show Star Names</strong><small>Names from your catalogue, with overlap filtering to keep the sky readable.</small></span>
             <input type="checkbox" checked={showStarNames} onChange={(event) => {

@@ -773,3 +773,39 @@
 @media (max-width: 640px) {
   .star-field-import-actions button { flex: 1 1 130px; }
 }
+
+
+/* STELLAR_GLOW_CONTROL_V3 */
+.star-glow-control {
+  padding: 12px 3px 14px;
+  border-bottom: 1px solid rgba(255,255,255,.12);
+  color: #e8edf5;
+}
+.star-glow-control-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 7px;
+}
+.star-glow-control-heading strong { font-size: 13px; font-weight: 650; }
+.star-glow-control-heading output {
+  color: #9deafa;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.star-glow-range {
+  display: block;
+  width: 100% !important;
+  height: 18px !important;
+  margin: 0 !important;
+  accent-color: #49d9ee;
+  cursor: pointer;
+}
+.star-glow-control small {
+  display: block;
+  margin-top: 4px;
+  color: rgba(224,235,247,.62);
+  font-size: 10px;
+  line-height: 1.4;
+}
