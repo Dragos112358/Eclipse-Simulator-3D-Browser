@@ -35,6 +35,7 @@ import {
 } from 'cesium';
 import { calculateCelestialPositions, calculateLocal, calculatePath, type CelestialBodyPosition, type EclipseResult } from './api';
 import { SolarEclipseShadowCones } from './solar-eclipse-cones';
+import { SkyGridOverlay, SKY_GRID_SHELL_RADIUS_M } from './sky-grid';
 import './eclipse-path-map.css';
 import { EclipseCatalog } from './components/eclipse-catalog/EclipseCatalog';
 import { LocationPlacement } from './components/location-placement/LocationPlacement';
@@ -1112,6 +1113,12 @@ export default function App() {
   const [overlaysPanelOpen, setOverlaysPanelOpen] = useState(false);
   const [showUmbraCone, setShowUmbraCone] = useState(false);
   const [showPenumbraCone, setShowPenumbraCone] = useState(false);
+  // SKY_COORDINATE_GRIDS_STELLARIUM_V1
+  const [showAzimuthalSkyGrid, setShowAzimuthalSkyGrid] = useState(false);
+  const [showEquatorialSkyGrid, setShowEquatorialSkyGrid] = useState(false);
+  const showAzimuthalSkyGridRef = useRef(false);
+  const showEquatorialSkyGridRef = useRef(false);
+  const skyGridOverlayRef = useRef<SkyGridOverlay | null>(null);
   const astronomicalTelemetryOpenRef = useRef(false);
   const astronomicalTelemetryTargetRef = useRef<string | null>(null);
   const [localCircumstancesOpen, setLocalCircumstancesOpen] = useState(false);
@@ -3718,9 +3725,12 @@ export default function App() {
         // The physical cones extend over the Earth-Moon distance. Expand
         // the far clip only while they are enabled; restore the normal
         // camera-specific far plane as soon as both overlays are disabled.
+        const skyGridVisible = skyGridOverlayRef.current?.isVisible() ?? false;
         const farPlane = (showUmbraConeRef.current || showPenumbraConeRef.current)
           ? Math.max(baseFarPlane, 450_000_000)
-          : baseFarPlane;
+          : skyGridVisible
+            ? Math.max(baseFarPlane, SKY_GRID_SHELL_RADIUS_M * 1.25)
+            : baseFarPlane;
         if ('far' in camera.frustum && typeof camera.frustum.far === 'number') {
           camera.frustum.far = farPlane;
         }
@@ -3736,6 +3746,12 @@ export default function App() {
 
       onDronePreUpdate = stepDrone;
       viewer.scene.preUpdate.addEventListener(stepDrone);
+
+      // SKY_COORDINATE_GRIDS_STELLARIUM_V1: create after the drone update so
+      // each frame uses the camera pose that was just written by stepDrone.
+      skyGridOverlayRef.current = new SkyGridOverlay(viewer);
+      skyGridOverlayRef.current.setAzimuthalVisible(showAzimuthalSkyGridRef.current);
+      skyGridOverlayRef.current.setEquatorialVisible(showEquatorialSkyGridRef.current);
 
       onClockTick = () => {
         if (!activeViewer()) return;
@@ -3850,6 +3866,8 @@ export default function App() {
       if (viewer && onSceneRenderError) viewer.scene.renderError.removeEventListener(onSceneRenderError);
       solarEclipseShadowRef.current?.destroy();
       solarEclipseShadowRef.current = null;
+      skyGridOverlayRef.current?.destroy();
+      skyGridOverlayRef.current = null;
       if (viewer && !viewer.isDestroyed()) viewer.destroy();
       viewerRef.current = null;
       terrainProviderRef.current = null;
@@ -5651,6 +5669,43 @@ export default function App() {
             <button type="button" className="astronomical-telemetry-close" onClick={() => setOverlaysPanelOpen(false)} aria-label="Close overlays">×</button>
           </header>
           <div className="astronomical-telemetry-rule" />
+          <div className="solar-shadow-section-title">SKY COORDINATE GRIDS · 50 KM CAMERA SHELL</div>
+          <label className="solar-shadow-toggle">
+            <span className="solar-shadow-copy">
+              <strong>Sky Grid (Azimuthal)</strong>
+              <small>Local horizon · azimuth and altitude · N / NE / E / SE / S / SW / W / NW.</small>
+            </span>
+            <input
+              type="checkbox"
+              checked={showAzimuthalSkyGrid}
+              onChange={(event) => {
+                const enabled = event.target.checked;
+                showAzimuthalSkyGridRef.current = enabled;
+                setShowAzimuthalSkyGrid(enabled);
+                skyGridOverlayRef.current?.setAzimuthalVisible(enabled);
+              }}
+            />
+          </label>
+          <label className="solar-shadow-toggle">
+            <span className="solar-shadow-copy">
+              <strong>Sky Grid (Equatorial Z)</strong>
+              <small>Right ascension and declination · 2-hour RA lines · 15° declination circles.</small>
+            </span>
+            <input
+              type="checkbox"
+              checked={showEquatorialSkyGrid}
+              onChange={(event) => {
+                const enabled = event.target.checked;
+                showEquatorialSkyGridRef.current = enabled;
+                setShowEquatorialSkyGrid(enabled);
+                skyGridOverlayRef.current?.setEquatorialVisible(enabled);
+              }}
+            />
+          </label>
+          <div className="solar-shadow-note">
+            Both grids are drawn on a 50 km spherical shell centred on the live camera. The Earth occludes the far side;
+            the azimuthal grid follows local ENU north and horizon, while Equatorial Z follows simulated UTC and local apparent sidereal time.
+          </div>
           <div className="solar-shadow-section-title">SOLAR ECLIPSE SHADOW VOLUMES</div>
           <label className="solar-shadow-toggle">
             <span className="solar-shadow-copy">
