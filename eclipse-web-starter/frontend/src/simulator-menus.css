@@ -661,3 +661,77 @@
   .astronomical-telemetry-panel { top:auto; right:8px; bottom:54px; width:min(340px,calc(100vw - 16px)); max-height:50vh; transform:none; padding:10px; }
   .astronomical-telemetry-grid > div { min-height:28px; }
 }
+
+
+/* SOLAR_ECLIPSE_SHADOW_CONES_V1 */
+.solar-shadow-panel {
+  top: 50%;
+  left: 50%;
+  right: auto;
+  bottom: auto;
+  width: min(430px, calc(100vw - 28px));
+  max-height: min(70dvh, 620px);
+  transform: translate(-50%, -50%);
+  overflow: auto;
+  z-index: 12000;
+}
+.solar-shadow-section-title {
+  padding: 11px 2px 8px;
+  color: #a9bacb;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .12em;
+}
+.solar-shadow-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 14px 3px;
+  border-bottom: 1px solid rgba(255,255,255,.12);
+  color: #e8edf5;
+  cursor: pointer;
+}
+.solar-shadow-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.solar-shadow-copy strong {
+  font-size: 13px;
+  font-weight: 650;
+}
+.solar-shadow-copy small {
+  color: rgba(224,235,247,.62);
+  font-size: 10px;
+  line-height: 1.4;
+}
+.solar-shadow-toggle input {
+  flex: 0 0 auto;
+  width: 17px;
+  height: 17px;
+  accent-color: #34df77;
+  cursor: pointer;
+}
+.solar-shadow-note {
+  margin-top: 12px;
+  padding: 10px 11px;
+  border-left: 2px solid rgba(64,196,226,.8);
+  background: rgba(8,18,34,.34);
+  color: rgba(224,235,247,.68);
+  font-size: 10px;
+  line-height: 1.55;
+}
+@media (max-width: 640px) {
+  .solar-shadow-panel {
+    top: auto;
+    right: 10px;
+    bottom: 12px;
+    left: 10px;
+    width: auto;
+    max-height: 68dvh;
+    transform: none;
+  }
+}

@@ -34,6 +34,7 @@ import {
   type ImageryLayer,
 } from 'cesium';
 import { calculateCelestialPositions, calculateLocal, calculatePath, type CelestialBodyPosition, type EclipseResult } from './api';
+import { SolarEclipseShadowCones } from './solar-eclipse-cones';
 import './eclipse-path-map.css';
 import { EclipseCatalog } from './components/eclipse-catalog/EclipseCatalog';
 import { LocationPlacement } from './components/location-placement/LocationPlacement';
@@ -953,6 +954,7 @@ function EclipseDisc({ result }: { result: EclipseResult }) {
   );
 }
 
+// SOLAR_ECLIPSE_SHADOW_CONES_V1
 export default function App() {
   const globeHost = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<Viewer | null>(null);
@@ -1002,6 +1004,10 @@ export default function App() {
   const celestialRenderRadiiRef = useRef<Record<string, Cartesian3>>({});
   // CELESTIAL_SINGLE_RENDER_WRITER_V5 · one frame snapshot for camera aim and body geometry.
   const celestialFrameTargetsEcefRef = useRef<Record<string, Cartesian3>>({});
+  // SOLAR_ECLIPSE_SHADOW_CONES_V1
+  const solarEclipseShadowRef = useRef<SolarEclipseShadowCones | null>(null);
+  const showUmbraConeRef = useRef(false);
+  const showPenumbraConeRef = useRef(false);
   const celestialHorizonDipRef = useRef(0);
   // VIDEO_EXPORT_MENU_V1: capture state is kept outside React renders so the
   // Cesium render loop and MediaRecorder callbacks share one stable session.
@@ -1075,6 +1081,9 @@ export default function App() {
   const [astronomicalTelemetryOpen, setAstronomicalTelemetryOpen] = useState(false);
   const [astronomicalTelemetryBody, setAstronomicalTelemetryBody] = useState<AstronomicalTelemetry | null>(null);
   const [astronomicalTelemetryStatus, setAstronomicalTelemetryStatus] = useState('CLICK A PLANET, THE SUN OR THE MOON');
+  const [overlaysPanelOpen, setOverlaysPanelOpen] = useState(false);
+  const [showUmbraCone, setShowUmbraCone] = useState(false);
+  const [showPenumbraCone, setShowPenumbraCone] = useState(false);
   const astronomicalTelemetryOpenRef = useRef(false);
   const astronomicalTelemetryTargetRef = useRef<string | null>(null);
   const [localCircumstancesOpen, setLocalCircumstancesOpen] = useState(false);
@@ -1750,6 +1759,25 @@ export default function App() {
   const selectMainMenuEntry = useCallback((entry: MainMenuEntry) => {
     setActiveMainMenuEntry(entry.id);
     setMainMenuOpen(false);
+    if (entry.id === 'overlays') {
+      setOverlaysPanelOpen(true);
+      setEclipsePanelOpen(false);
+      setEclipseCalculatorOpen(false);
+      setLocationPlacementOpen(false);
+      setTimeControlOpen(false);
+      setOpticsOpen(false);
+      opticsOpenRef.current = false;
+      setLocalCircumstancesOpen(false);
+      setVideoExportOpen(false);
+      setCameraPerspectivesOpen(false);
+      setEclipsePathOpen(false);
+      setSettingsOpen(false);
+      setBookmarksOpen(false);
+      astronomicalTelemetryOpenRef.current = false;
+      setAstronomicalTelemetryOpen(false);
+      return;
+    }
+    setOverlaysPanelOpen(false);
     // LOCATION_PLACEMENT_MENU_FIX_V1
     // Reuse the already implemented LocationPlacement component and handler.
     if (entry.id === 'location') {
@@ -2222,6 +2250,9 @@ export default function App() {
         shouldAnimate: false,
       });
       viewerRef.current = viewer;
+      // SOLAR_ECLIPSE_SHADOW_CONES_V1 · physical ECEF cone renderer.
+      solarEclipseShadowRef.current = new SolarEclipseShadowCones(viewer);
+      solarEclipseShadowRef.current.setVisibility(showUmbraConeRef.current, showPenumbraConeRef.current);
       // Cesium uses undefined to let the browser choose the requestAnimationFrame rate.
       (viewer as unknown as { targetFrameRate: number | undefined }).targetFrameRate =
         startupSettings.fpsLimit === 0 ? undefined : startupSettings.fpsLimit;
@@ -3127,6 +3158,14 @@ export default function App() {
           }
           // Freeze this frame's DE440 target positions for the preRender camera + geometry pass.
           celestialFrameTargetsEcefRef.current = celestialTargetsEcef;
+          // Run after DE440 interpolation but before Cesium updates its primitive collection.
+          // Never use celestialRenderPositionsRef: those are camera-relative visual proxies.
+          solarEclipseShadowRef.current?.update(
+            celestialTargetsEcef.Sun,
+            celestialTargetsEcef.Moon,
+            celestialPositionsRef.current.Sun?.physical_radius_km ?? 695_700,
+            celestialPositionsRef.current.Moon?.physical_radius_km ?? 1_737.4,
+          );
 
           if (!cameraAnchorTransformRef.current || !cameraAnchorInverseRef.current) {
             const anchorTransform = Matrix4.clone(droneEnuFrame, new Matrix4());
@@ -3465,10 +3504,16 @@ export default function App() {
           Cartesian3.clone(saturnPosition, ringPosition);
         }
 
-        const farPlane = getCelestialFarPlane(
+        const baseFarPlane = getCelestialFarPlane(
           cameraModeRef.current,
           overheadCameraHeightRef.current,
         );
+        // The physical cones extend over the Earth-Moon distance. Expand
+        // the far clip only while they are enabled; restore the normal
+        // camera-specific far plane as soon as both overlays are disabled.
+        const farPlane = (showUmbraConeRef.current || showPenumbraConeRef.current)
+          ? Math.max(baseFarPlane, 450_000_000)
+          : baseFarPlane;
         if ('far' in camera.frustum && typeof camera.frustum.far === 'number') {
           camera.frustum.far = farPlane;
         }
@@ -3596,6 +3641,8 @@ export default function App() {
       if (clickHandler && !clickHandler.isDestroyed()) clickHandler.destroy();
       if (viewer && onClockTick) viewer.clock.onTick.removeEventListener(onClockTick);
       if (viewer && onSceneRenderError) viewer.scene.renderError.removeEventListener(onSceneRenderError);
+      solarEclipseShadowRef.current?.destroy();
+      solarEclipseShadowRef.current = null;
       if (viewer && !viewer.isDestroyed()) viewer.destroy();
       viewerRef.current = null;
       terrainProviderRef.current = null;
@@ -5334,6 +5381,56 @@ export default function App() {
               <small>Sun · Moon · Mercury · Venus · Mars · Jupiter · Saturn · Uranus · Neptune</small>
             </div>
           )}
+        </aside>
+      )}
+
+      {overlaysPanelOpen && (
+        <aside className="astronomical-telemetry-panel solar-shadow-panel" role="dialog" aria-label="Overlays and telemetry">
+          <header className="astronomical-telemetry-header">
+            <div>
+              <span className="astronomical-telemetry-kicker">GLOBAL ECLIPSE GEOMETRY · JPL DE440</span>
+              <h2>OVERLAYS &amp; VISUALS</h2>
+            </div>
+            <button type="button" className="astronomical-telemetry-close" onClick={() => setOverlaysPanelOpen(false)} aria-label="Close overlays">×</button>
+          </header>
+          <div className="astronomical-telemetry-rule" />
+          <div className="solar-shadow-section-title">SOLAR ECLIPSE SHADOW VOLUMES</div>
+          <label className="solar-shadow-toggle">
+            <span className="solar-shadow-copy">
+              <strong>Full Umbra Cone (3D)</strong>
+              <small>Umbra; antumbra appears automatically for annular/hybrid cases</small>
+            </span>
+            <input
+              type="checkbox"
+              checked={showUmbraCone}
+              onChange={(event) => {
+                const enabled = event.target.checked;
+                showUmbraConeRef.current = enabled;
+                setShowUmbraCone(enabled);
+                solarEclipseShadowRef.current?.setVisibility(enabled, showPenumbraConeRef.current);
+              }}
+            />
+          </label>
+          <label className="solar-shadow-toggle">
+            <span className="solar-shadow-copy">
+              <strong>Full Penumbra Cone (3D)</strong>
+              <small>Outer divergent cone from the physical Sun–Moon geometry</small>
+            </span>
+            <input
+              type="checkbox"
+              checked={showPenumbraCone}
+              onChange={(event) => {
+                const enabled = event.target.checked;
+                showPenumbraConeRef.current = enabled;
+                setShowPenumbraCone(enabled);
+                solarEclipseShadowRef.current?.setVisibility(showUmbraConeRef.current, enabled);
+              }}
+            />
+          </label>
+          <div className="solar-shadow-note">
+            Physical ECEF positions · DE440 radii · WGS84 ray/ellipsoid clipping.
+            The volumes follow the simulation clock and are independent of the camera-relative Sun/Moon models.
+          </div>
         </aside>
       )}
 
