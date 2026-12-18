@@ -127,6 +127,7 @@ type SimulatorSettings = {
   groundAtmosphere: boolean;
   waterEffect: boolean;
   showDrone: boolean;
+  showHudTelemetry: boolean;
   hideUi: boolean;
   mouseSensitivity: number;
   defaultFov: number;
@@ -149,6 +150,7 @@ const DEFAULT_SIMULATOR_SETTINGS: SimulatorSettings = {
   groundAtmosphere: true,
   waterEffect: true,
   showDrone: true,
+  showHudTelemetry: true,
   hideUi: false,
   mouseSensitivity: 1,
   defaultFov: 90,
@@ -188,6 +190,7 @@ function normalizeSimulatorSettings(input: Partial<SimulatorSettings> | null | u
     groundAtmosphere: Boolean(value.groundAtmosphere),
     waterEffect: Boolean(value.waterEffect),
     showDrone: Boolean(value.showDrone),
+    showHudTelemetry: value.showHudTelemetry !== false,
     hideUi: Boolean(value.hideUi),
     mouseSensitivity: clampNumber(value.mouseSensitivity, DEFAULT_SIMULATOR_SETTINGS.mouseSensitivity, 0.25, 2.5),
     defaultFov: clampNumber(value.defaultFov, DEFAULT_SIMULATOR_SETTINGS.defaultFov, 35, 115),
@@ -535,6 +538,64 @@ function isTypingTarget(target: EventTarget | null): boolean {
 function formatCoordinate(value: number, latitude = false): string {
   const suffix = latitude ? (value >= 0 ? 'N' : 'S') : (value >= 0 ? 'E' : 'W');
   return `${Math.abs(value).toFixed(5)}° ${suffix}`;
+}
+
+type LiveSolarDiscTelemetry = { coveragePercent: number; status: string };
+
+function calculateLiveSolarDiscTelemetry(
+  bodies: Partial<Record<string, CelestialBodyPosition>>,
+): LiveSolarDiscTelemetry | null {
+  const sun = bodies.Sun;
+  const moon = bodies.Moon;
+  if (!sun || !moon) return null;
+  const sunRadius = sun.angular_diameter_deg / 2;
+  const moonRadius = moon.angular_diameter_deg / 2;
+  if (![sunRadius, moonRadius, ...sun.direction_enu, ...moon.direction_enu].every(Number.isFinite) || sunRadius <= 0 || moonRadius <= 0) return null;
+
+  const dot = clamp(
+    sun.direction_enu[0] * moon.direction_enu[0] +
+    sun.direction_enu[1] * moon.direction_enu[1] +
+    sun.direction_enu[2] * moon.direction_enu[2],
+    -1,
+    1,
+  );
+  const separation = CesiumMath.toDegrees(Math.acos(dot));
+  const sumRadii = sunRadius + moonRadius;
+  let overlapArea = 0;
+  if (separation >= sumRadii) {
+    overlapArea = 0;
+  } else if (separation <= Math.abs(sunRadius - moonRadius)) {
+    overlapArea = Math.PI * Math.min(sunRadius, moonRadius) ** 2;
+  } else {
+    const d = Math.max(separation, 1e-12);
+    const sunTerm = clamp((d * d + sunRadius * sunRadius - moonRadius * moonRadius) / (2 * d * sunRadius), -1, 1);
+    const moonTerm = clamp((d * d + moonRadius * moonRadius - sunRadius * sunRadius) / (2 * d * moonRadius), -1, 1);
+    const radicand = Math.max(0,
+      (-d + sunRadius + moonRadius) * (d + sunRadius - moonRadius) *
+      (d - sunRadius + moonRadius) * (d + sunRadius + moonRadius),
+    );
+    overlapArea = sunRadius * sunRadius * Math.acos(sunTerm) +
+      moonRadius * moonRadius * Math.acos(moonTerm) - 0.5 * Math.sqrt(radicand);
+  }
+  const coveragePercent = clamp((overlapArea / (Math.PI * sunRadius * sunRadius)) * 100, 0, 100);
+  let status = 'NO ECLIPSE';
+  if (coveragePercent > 0.0001) {
+    if (separation + sunRadius <= moonRadius) status = 'TOTAL ECLIPSE';
+    else if (separation + moonRadius <= sunRadius) status = 'ANNULAR ECLIPSE';
+    else status = 'PARTIAL ECLIPSE';
+  }
+  return { coveragePercent, status };
+}
+
+function formatHudDateTime(value: Date | null): { date: string; time: string } {
+  if (!value || Number.isNaN(value.getTime())) return { date: '—', time: '—' };
+  const year = value.getUTCFullYear();
+  const yearText = year >= 0 && year <= 9999
+    ? String(year).padStart(4, '0')
+    : `${year < 0 ? '-' : '+'}${String(Math.abs(year)).padStart(6, '0')}`;
+  const date = `${yearText}-${String(value.getUTCMonth() + 1).padStart(2, '0')}-${String(value.getUTCDate()).padStart(2, '0')}`;
+  const time = `${String(value.getUTCHours()).padStart(2, '0')}:${String(value.getUTCMinutes()).padStart(2, '0')}:${String(value.getUTCSeconds()).padStart(2, '0')}`;
+  return { date, time };
 }
 
 function formatUtc(value: string): string {
@@ -1186,6 +1247,8 @@ export default function App() {
   const [videoExportError, setVideoExportError] = useState('');
 
   const [simulationTime, setSimulationTime] = useState('2026-08-12 12:00:00 UTC');
+  // HUD_TELEMETRY_AND_DRONE_VISIBILITY_V1
+  const [hudFps, setHudFps] = useState(0);
   const [droneTelemetry, setDroneTelemetry] = useState({
     altitude: DRONE_START_REFERENCE_OFFSET_M,
     absoluteAltitude: 233,
@@ -2313,6 +2376,8 @@ export default function App() {
     let teleportRequestId = 0;
     let telemetryTimer = 0;
     let clockUiTimer = 0;
+    let hudFpsFrameCount = 0;
+    let hudFpsWindowStart = performance.now();
     const keys = droneKeysRef.current;
     // Keep physical KeyboardEvent.code values so multiple held keys are tracked
     // independently. This also distinguishes left/right Shift and avoids relying
@@ -3694,6 +3759,14 @@ export default function App() {
       // scene.preRender runs after Cesium's update/input stage and immediately
       // before drawing, so the camera and the rendered body use one frame snapshot.
       onCelestialPreRender = () => {
+        const fpsNow = performance.now();
+        hudFpsFrameCount += 1;
+        const fpsElapsed = fpsNow - hudFpsWindowStart;
+        if (fpsElapsed >= 1000) {
+          setHudFps(Math.round((hudFpsFrameCount * 1000) / fpsElapsed));
+          hudFpsFrameCount = 0;
+          hudFpsWindowStart = fpsNow;
+        }
         const current = activeViewer();
         if (!current) return;
         const targets = celestialFrameTargetsEcefRef.current;
@@ -5329,6 +5402,20 @@ export default function App() {
 
   const resultTitle = result?.eclipse_visible ? result.eclipse_type.toUpperCase() : 'NO LOCAL ECLIPSE';
   const headingCardinal = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(droneTelemetry.heading / 45) % 8];
+  const hudViewer = viewerRef.current;
+  const hudInstant = hudViewer && !hudViewer.isDestroyed() ? JulianDate.toDate(hudViewer.clock.currentTime) : null;
+  const hudUtc = formatHudDateTime(hudInstant);
+  const hudLocalSolarInstant = hudInstant
+    ? new Date(hudInstant.getTime() + Math.round(droneTelemetry.longitude * 240) * 1000)
+    : null;
+  const hudLocalSolar = formatHudDateTime(hudLocalSolarInstant);
+  const hudSunDistanceKm = celestialPositionsRef.current.Sun?.distance_km;
+  const hudMoonDistanceKm = celestialPositionsRef.current.Moon?.distance_km;
+  const hudSolarDisc = calculateLiveSolarDiscTelemetry(celestialPositionsRef.current);
+  const hudSpeedValue = orbitalMotionRef.current
+    ? (orbitalMotionRef.current.orbitalSpeedMps / 1000).toFixed(2)
+    : String(droneTelemetry.speed);
+  const hudSpeedUnit = orbitalMotionRef.current ? 'KM/S' : 'KM/H';
 
   return (
     <main className={`simulator-shell ${simulatorSettings.hideUi ? 'simulator-ui-hidden' : ''}`}>
@@ -5715,26 +5802,44 @@ export default function App() {
         <div><strong>ECLIPSE SIMULATOR</strong><span>EARTH FLIGHT · ORIGINAL PYTHON ENGINE</span></div>
       </div>
 
-      {!eclipsePanelOpen && <aside className="flight-hud">
+      {simulatorSettings.showHudTelemetry && !eclipsePanelOpen && <aside className="flight-hud">
         <div className="hud-head"><span className="status-dot"/> DRONE LINK <strong>{globeReady ? 'ONLINE' : 'STARTING'}</strong></div>
-        <div className="hud-clock"><span>UTC SIMULATION</span><strong>{simulationTime}</strong></div>
-        <div className="hud-speed"><strong>{orbitalMotionRef.current ? (orbitalMotionRef.current.orbitalSpeedMps / 1000).toFixed(2) : droneTelemetry.speed}</strong><span>{orbitalMotionRef.current ? 'KM/S' : 'KM/H'}</span></div>
+        <div className="hud-clock">
+          <div><span>DATE · UTC</span><strong>{hudUtc.date}</strong></div>
+          <div><span>UTC</span><strong>{hudUtc.time}</strong></div>
+          <div><span>LOCAL SOLAR</span><strong>{hudLocalSolar.time}</strong></div>
+        </div>
+        <div className="hud-speed"><strong>{hudSpeedValue}</strong><span>{hudSpeedUnit}</span></div>
         <div className="hud-divider"/>
+        <div className="hud-section-title">SYSTEM &amp; NAVIGATION</div>
         <div className="hud-grid">
-          <div><span>ALT · REF POINT</span><strong>{droneTelemetry.altitude.toFixed(1)} m</strong></div>
+          <div><span>FPS</span><strong>{hudFps > 0 ? hudFps : '—'}</strong></div>
+          <div><span>CAMERA FOV</span><strong>{opticsFov.toFixed(2)}°</strong></div>
+          <div><span>ENGINE POWER</span><strong>NOT MODELLED</strong></div>
+          <div><span>HEADING</span><strong>{String(droneTelemetry.heading).padStart(3, '0')}° {headingCardinal}</strong></div>
+          <div><span>VERTICAL SPEED</span><strong>{droneTelemetry.verticalSpeed > 0.05 ? `+${droneTelemetry.verticalSpeed.toFixed(1)} m/s` : droneTelemetry.verticalSpeed < -0.05 ? `${droneTelemetry.verticalSpeed.toFixed(1)} m/s` : '0.0 m/s'}</strong></div>
+          <div><span>CAMERA MODE</span><strong>{cameraMode === 'ground' ? 'FOLLOW' : cameraMode === 'overhead' ? 'SATELLITE' : cameraMode === 'orbit' ? 'CINEMATIC' : cameraMode.toUpperCase()}</strong></div>
+        </div>
+        <div className="hud-section-title">GEOGRAPHIC DATA</div>
+        <div className="hud-grid">
+          <div><span>GND ALT · AGL</span><strong>{droneTelemetry.altitude.toFixed(1)} m</strong></div>
           <div><span>ABS ALT · WGS84</span><strong>{droneTelemetry.absoluteAltitude.toFixed(1)} m</strong></div>
           <div><span>LATITUDE</span><strong>{formatCoordinate(droneTelemetry.latitude, true)}</strong></div>
           <div><span>LONGITUDE</span><strong>{formatCoordinate(droneTelemetry.longitude)}</strong></div>
-          <div><span>HEADING</span><strong>{String(droneTelemetry.heading).padStart(3, '0')}° {headingCardinal}</strong></div>
-          <div><span>VERTICAL SPEED</span><strong>{droneTelemetry.verticalSpeed > 0.05 ? `+${droneTelemetry.verticalSpeed.toFixed(1)} m/s` : droneTelemetry.verticalSpeed < -0.05 ? `${droneTelemetry.verticalSpeed.toFixed(1)} m/s` : '0.0 m/s'}</strong></div>
-          <div><span>CAMERA</span><strong>{cameraMode === 'ground' ? 'FOLLOW' : cameraMode === 'overhead' ? 'SATELLITE' : cameraMode === 'orbit' ? 'CINEMATIC' : cameraMode.toUpperCase()}</strong></div>
+          <div className="hud-wide"><span>OBSERVER LOCATION</span><strong>{formatCoordinate(droneTelemetry.latitude, true)} · {formatCoordinate(droneTelemetry.longitude)}</strong></div>
         </div>
-        {result && (
-          <div className="hud-eclipse-status">
-            <span>LOCAL ECLIPSE</span>
-            <strong>{result.eclipse_visible ? `${resultTitle} · ${result.obscuration_percent.toFixed(2)}%` : 'NO ECLIPSE AT POSITION'}</strong>
-          </div>
-        )}
+        <div className="hud-section-title">ASTRONOMICAL TELEMETRY · DE440</div>
+        <div className="hud-grid">
+          <div><span>SUN DISTANCE</span><strong>{typeof hudSunDistanceKm === 'number' ? formatAstronomicalDistance(hudSunDistanceKm) : '—'}</strong></div>
+          <div><span>MOON DISTANCE</span><strong>{typeof hudMoonDistanceKm === 'number' ? formatAstronomicalDistance(hudMoonDistanceKm) : '—'}</strong></div>
+          <div><span>SUN COVERAGE</span><strong>{hudSolarDisc ? `${hudSolarDisc.coveragePercent.toFixed(4)}%` : '—'}</strong></div>
+          <div><span>ECLIPSE STATUS</span><strong>{hudSolarDisc?.status ?? 'WAITING FOR DE440'}</strong></div>
+        </div>
+        <div className="hud-eclipse-status">
+          <span>OBSERVER TIME REFERENCE</span>
+          <strong>LOCAL MEAN SOLAR TIME · UTC OFFSET {Math.round(droneTelemetry.longitude * 240 / 60)} MIN</strong>
+          <small>Altitude is WGS84 ellipsoid height, not orthometric MSL. Engine power is not simulated by the current web flight model.</small>
+        </div>
       </aside>}
 
       <div className="compass-widget" aria-label={`Heading ${droneTelemetry.heading} degrees`}>
@@ -5828,6 +5933,35 @@ export default function App() {
             <button type="button" className="astronomical-telemetry-close" onClick={() => setOverlaysPanelOpen(false)} aria-label="Close overlays">×</button>
           </header>
           <div className="astronomical-telemetry-rule" />
+          <div className="solar-shadow-section-title">HUD &amp; DRONE VISIBILITY</div>
+          <label className="solar-shadow-toggle">
+            <span className="solar-shadow-copy"><strong>Show HUD (Telemetry)</strong><small>Toggle the live navigation, geographic and astronomical telemetry panel.</small></span>
+            <input type="checkbox" checked={simulatorSettings.showHudTelemetry} onChange={(event) => {
+              const next = { ...simulatorSettingsRef.current, showHudTelemetry: event.target.checked };
+              simulatorSettingsRef.current = next;
+              setSimulatorSettings(next);
+              setSettingsDraft(next);
+              try { window.localStorage.setItem(SIMULATOR_SETTINGS_STORAGE_KEY, JSON.stringify(next)); }
+              catch (storageError) { console.warn('[HUD] Could not persist HUD visibility:', storageError); }
+            }} />
+          </label>
+          <label className="solar-shadow-toggle">
+            <span className="solar-shadow-copy"><strong>Drone Model Visibility</strong><small>Show or hide the 3D drone and its navigation marker without changing flight or camera motion.</small></span>
+            <input type="checkbox" checked={simulatorSettings.showDrone} onChange={(event) => {
+              const enabled = event.target.checked;
+              const next = { ...simulatorSettingsRef.current, showDrone: enabled };
+              simulatorSettingsRef.current = next;
+              setSimulatorSettings(next);
+              setSettingsDraft(next);
+              try { window.localStorage.setItem(SIMULATOR_SETTINGS_STORAGE_KEY, JSON.stringify(next)); }
+              catch (storageError) { console.warn('[Drone] Could not persist model visibility:', storageError); }
+              if (droneEntityRef.current) droneEntityRef.current.show = enabled;
+              const rig = droneModelRigRef.current;
+              if (rig && !rig.model.isDestroyed()) rig.model.show = enabled && !videoExportHideDroneRef.current;
+              const currentViewer = viewerRef.current;
+              if (currentViewer && !currentViewer.isDestroyed()) currentViewer.scene.requestRender();
+            }} />
+          </label>
           <div className="solar-shadow-section-title">SKY COORDINATE GRIDS · 50 KM CAMERA SHELL</div>
           <label className="solar-shadow-toggle">
             <span className="solar-shadow-copy">

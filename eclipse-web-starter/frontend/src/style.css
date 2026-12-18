@@ -45,6 +45,15 @@ button { color: inherit; }
 .play-button { border-color: rgba(255, 91, 91, .48); color: #ff7777; }
 .play-button:hover, .play-button.playing { border-color: #ff7474; background: rgba(109, 26, 36, .55); color: #ff9a9a; }
 
+/* HUD_TELEMETRY_AND_DRONE_VISIBILITY_CSS_V1 */
+.flight-hud { max-height: calc(100vh - 135px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgba(91, 178, 197, .42) transparent; }
+.hud-clock { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+.hud-clock > div { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.hud-clock strong { font-size: 10px; white-space: nowrap; }
+.hud-section-title { margin: 11px 0 7px; color: #69d7dc; font: 800 8px var(--mono); letter-spacing: .10em; }
+.hud-grid .hud-wide { grid-column: 1 / -1; }
+.hud-grid .hud-wide strong { white-space: normal; line-height: 1.4; }
+.hud-eclipse-status small { color: #8da7b9; font: 8px/1.45 var(--mono); }
 .flight-hud { position: absolute; z-index: 4; top: 109px; left: 20px; width: 310px; padding: 16px 17px 17px; border: 1px solid rgba(125, 183, 210, .28); border-left: 3px solid var(--cyan-strong); border-radius: 5px; background: rgba(5, 18, 31, .70); box-shadow: 0 12px 35px rgba(0,0,0,.25); backdrop-filter: blur(9px); text-shadow: 0 1px 5px rgba(0,0,0,.9); }
 .hud-head { display: flex; align-items: center; gap: 8px; color: #a7bfce; font: 9px var(--mono); letter-spacing: .11em; }
 .hud-head strong { margin-left: auto; color: #70edc0; font-weight: 500; }
