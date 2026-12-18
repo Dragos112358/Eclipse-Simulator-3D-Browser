@@ -1135,6 +1135,7 @@ export default function App() {
   const [showConstellationArt, setShowConstellationArt] = useState(false);
   const [constellationArtOpacity, setConstellationArtOpacity] = useState(0.72);
   const [constellationArtScale, setConstellationArtScale] = useState(1.0);
+  const [constellationArtStatus, setConstellationArtStatus] = useState('NOT LOADED');
   // STELLAR_GLOW_AND_DRAG_DAMPING_V3
   const [starGlowMultiplier, setStarGlowMultiplier] = useState(1000);
   const [starCatalogMessage, setStarCatalogMessage] = useState('LOADING USER STAR CATALOGUE…');
@@ -3878,8 +3879,16 @@ export default function App() {
       constellationArtOverlay.setOpacity(constellationArtOpacityRef.current);
       constellationArtOverlay.setScale(constellationArtScaleRef.current);
       void constellationArtOverlay.load(`${publicBase}astronomy/constellation-art/manifest.json`)
-        .then((count) => console.info(`[Constellation Art] Loaded ${count} / 88 illustrations.`))
-        .catch((error) => console.error('[Constellation Art] Could not load artwork:', error));
+        .then((count) => {
+          const status = `ARTWORK ${count}/88 LOADED`;
+          setConstellationArtStatus(status);
+          console.info(`[Constellation Art] ${status}.`);
+        })
+        .catch((error) => {
+          const message = error instanceof Error ? error.message : String(error);
+          setConstellationArtStatus(`ARTWORK LOAD FAILED: ${message}`);
+          console.error('[Constellation Art] Could not load artwork:', error);
+        });
       void starField.loadCatalog(`${publicBase}astronomy/stars.json`, `${publicBase}astronomy/constellations.json`).then((stats) => {
         if (!activeViewer()) return;
         try {
@@ -5924,6 +5933,7 @@ export default function App() {
             <span className="solar-shadow-copy">
               <strong>Constellation Art (88)</strong>
               <small>Stellarium Western illustrations plus three supplemental vector drawings; Earth-centred celestial sphere.</small>
+              <small>{constellationArtStatus}</small>
             </span>
             <input type="checkbox" checked={showConstellationArt} onChange={(event) => {
               const enabled = event.target.checked;

@@ -1,12 +1,13 @@
-// CONSTELLATION_ART_OVERLAY_V1
-// Stellarium Western constellation illustrations on an Earth-centred celestial sphere.
+// CONSTELLATION_ART_OVERLAY_V2
+// Stellarium Western illustrations on the same Earth-centred celestial sphere as the star catalogue.
+// Billboards use screen-space dimensions derived from angular width. Cesium's
+// packed size-in-metres billboard attributes are not suitable for 10^10 m quads.
 import {
   BillboardCollection,
   Cartesian3,
-  Cartographic,
   Color,
-  Ellipsoid,
   JulianDate,
+  Math as CesiumMath,
   type Billboard,
   type Viewer,
 } from 'cesium';
@@ -31,8 +32,7 @@ type ArtHandle = {
   entry: ConstellationArtEntry;
   billboard: Billboard;
   position: Cartesian3;
-  baseWidthM: number;
-  baseHeightM: number;
+  aspectRatio: number;
 };
 
 function precessionAngles(time: JulianDate): { zeta: number; z: number; theta: number } {
@@ -66,40 +66,6 @@ function greenwichApparentSiderealRadians(time: JulianDate): number {
   return (((apparentDegrees % 360.0) + 360.0) % 360.0) * DEG;
 }
 
-function solarAltitudeDegrees(date: Date, latitude: number, longitude: number): number {
-  const radians = (degrees: number) => degrees * DEG;
-  const normalize = (degrees: number) => ((degrees % 360.0) + 360.0) % 360.0;
-  const jd = date.getTime() / 86_400_000 + 2_440_587.5;
-  const t = (jd - 2_451_545.0) / 36_525.0;
-  const meanLongitude = normalize(280.46646 + t * (36_000.76983 + t * 0.0003032));
-  const meanAnomaly = radians(normalize(357.52911 + t * (35_999.05029 - 0.0001537 * t)));
-  const eccentricity = 0.016708634 - t * (0.000042037 + 0.0000001267 * t);
-  const centre = Math.sin(meanAnomaly) * (1.914602 - t * (0.004817 + 0.000014 * t))
-    + Math.sin(2 * meanAnomaly) * (0.019993 - 0.000101 * t)
-    + Math.sin(3 * meanAnomaly) * 0.000289;
-  const omega = radians(125.04 - 1934.136 * t);
-  const apparentLongitude = radians(meanLongitude + centre - 0.00569 - 0.00478 * Math.sin(omega));
-  const meanObliquitySeconds = 21.448 - t * (46.8150 + t * (0.00059 - t * 0.001813));
-  const meanObliquity = 23 + (26 + meanObliquitySeconds / 60) / 60;
-  const obliquity = radians(meanObliquity + 0.00256 * Math.cos(omega));
-  const declination = Math.asin(Math.sin(obliquity) * Math.sin(apparentLongitude));
-  const y = Math.tan(obliquity / 2) ** 2;
-  const meanLongitudeRad = radians(meanLongitude);
-  const equationOfTime = 4 * (180 / Math.PI) * (
-    y * Math.sin(2 * meanLongitudeRad) - 2 * eccentricity * Math.sin(meanAnomaly)
-    + 4 * eccentricity * y * Math.sin(meanAnomaly) * Math.cos(2 * meanLongitudeRad)
-    - 0.5 * y * y * Math.sin(4 * meanLongitudeRad)
-    - 1.25 * eccentricity * eccentricity * Math.sin(2 * meanAnomaly)
-  );
-  const utcMinutes = date.getUTCHours() * 60 + date.getUTCMinutes() + date.getUTCSeconds() / 60;
-  const solarMinutes = ((utcMinutes + equationOfTime + 4 * longitude) % 1440 + 1440) % 1440;
-  const hourAngle = radians(solarMinutes / 4 - 180);
-  const lat = radians(latitude);
-  const cosZenith = Math.sin(lat) * Math.sin(declination)
-    + Math.cos(lat) * Math.cos(declination) * Math.cos(hourAngle);
-  return Math.asin(clamp(cosZenith, -1, 1)) / DEG;
-}
-
 function loadImage(url: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const image = new Image();
@@ -110,8 +76,8 @@ function loadImage(url: string): Promise<HTMLImageElement> {
   });
 }
 
-// Stellarium art is silver/white on black. Convert black pixels to alpha so the
-// artwork floats over stars instead of covering them with opaque rectangles.
+// Stellarium illustrations are silver/white on black. Convert black pixels to
+// alpha while preserving faint etched strokes and their antialiased edges.
 function removeBlackBackground(source: HTMLImageElement): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = source.naturalWidth || source.width;
@@ -124,7 +90,7 @@ function removeBlackBackground(source: HTMLImageElement): HTMLCanvasElement {
   for (let i = 0; i < pixels.length; i += 4) {
     const originalAlpha = pixels[i + 3] / 255;
     const luminance = Math.max(pixels[i], pixels[i + 1], pixels[i + 2]);
-    const alpha = clamp((luminance - 7) / 248, 0, 1) * originalAlpha;
+    const alpha = clamp((luminance - 5) / 245, 0, 1) * originalAlpha;
     pixels[i] = 220;
     pixels[i + 1] = 232;
     pixels[i + 2] = 247;
@@ -142,7 +108,7 @@ export class ConstellationArtOverlay {
   private visible = false;
   private opacity = 0.72;
   private scale = 1.0;
-  private nightFactor = 1.0;
+  private loadedCount = 0;
   private readonly onPreUpdate = (_scene: unknown, time: JulianDate) => this.update(time);
 
   constructor(viewer: Viewer) {
@@ -166,22 +132,21 @@ export class ConstellationArtOverlay {
         try {
           const image = await loadImage(`${baseUrl}${entry.image}`);
           const rendered = entry.removeBlackBackground ? removeBlackBackground(image) : image;
-          const angle = clamp(entry.widthDegrees, 4, 28) * DEG;
-          const baseWidthM = 2 * STAR_FIELD_SHELL_RADIUS_M * Math.tan(angle / 2);
-          const aspect = (image.naturalWidth || image.width) / Math.max(1, image.naturalHeight || image.height);
-          const baseHeightM = baseWidthM / Math.max(0.25, aspect);
+          const aspectRatio = (image.naturalWidth || image.width) / Math.max(1, image.naturalHeight || image.height);
+          // Pixel-sized billboards avoid precision/attribute-packing failures
+          // caused by 10-billion-metre-wide quads at the celestial sphere radius.
           const billboard = this.collection.add({
             position: new Cartesian3(),
             image: rendered,
-            width: baseWidthM * this.scale,
-            height: baseHeightM * this.scale,
-            sizeInMeters: true,
+            width: 1,
+            height: 1,
+            sizeInMeters: false,
             rotation: (entry.rollDegrees ?? 0) * DEG,
             color: Color.WHITE.withAlpha(this.opacity),
             disableDepthTestDistance: 0.0,
-            show: this.visible,
+            show: false,
           });
-          return { entry, billboard, position: new Cartesian3(), baseWidthM, baseHeightM };
+          return { entry, billboard, position: new Cartesian3(), aspectRatio };
         } catch (error) {
           failures.push(`${entry.iau}: ${error instanceof Error ? error.message : String(error)}`);
           return null;
@@ -192,9 +157,11 @@ export class ConstellationArtOverlay {
 
     if (this.destroyed || this.viewer.isDestroyed()) return 0;
     this.handles.push(...loaded);
+    this.loadedCount = loaded.length;
     this.applyVisibility();
-    this.viewer.scene.requestRender();
+    this.requestRender();
     if (failures.length) console.warn('[Constellation Art] Some images did not load:', failures);
+    console.info(`[Constellation Art] ${loaded.length}/${entries.length} images loaded from ${manifestUrl}.`);
     return loaded.length;
   }
 
@@ -206,19 +173,17 @@ export class ConstellationArtOverlay {
 
   setOpacity(opacity: number): void {
     this.opacity = clamp(opacity, 0.1, 1.0);
-    for (const handle of this.handles) {
-      handle.billboard.color = Color.WHITE.withAlpha(this.opacity * this.nightFactor);
-    }
+    for (const handle of this.handles) handle.billboard.color = Color.WHITE.withAlpha(this.opacity);
     this.requestRender();
   }
 
   setScale(scale: number): void {
     this.scale = clamp(scale, 0.5, 2.0);
-    for (const handle of this.handles) {
-      handle.billboard.width = handle.baseWidthM * this.scale;
-      handle.billboard.height = handle.baseHeightM * this.scale;
-    }
     this.requestRender();
+  }
+
+  getLoadedCount(): number {
+    return this.loadedCount;
   }
 
   isVisible(): boolean {
@@ -233,12 +198,13 @@ export class ConstellationArtOverlay {
       this.viewer.scene.primitives.remove(this.collection);
     }
     this.handles.length = 0;
+    this.loadedCount = 0;
   }
 
   private applyVisibility(): void {
     for (const handle of this.handles) {
-      handle.billboard.show = this.visible && this.nightFactor > 0.015;
-      handle.billboard.color = Color.WHITE.withAlpha(this.opacity * this.nightFactor);
+      handle.billboard.show = this.visible;
+      handle.billboard.color = Color.WHITE.withAlpha(this.opacity);
     }
   }
 
@@ -247,23 +213,25 @@ export class ConstellationArtOverlay {
   }
 
   private update(time: JulianDate): void {
-    if (this.destroyed || !this.visible || this.viewer.isDestroyed()) return;
+    if (this.destroyed || !this.visible || this.viewer.isDestroyed() || this.handles.length === 0) return;
+
+    const canvas = this.viewer.scene.canvas;
+    const viewportWidth = Math.max(1, canvas.clientWidth);
+    const viewportHeight = Math.max(1, canvas.clientHeight);
+    const aspect = viewportWidth / viewportHeight;
+    const frustum = this.viewer.camera.frustum;
+    const rawFov = 'fov' in frustum && typeof frustum.fov === 'number'
+      ? frustum.fov
+      : CesiumMath.toRadians(60);
+    const verticalFov = aspect >= 1
+      ? 2 * Math.atan(Math.tan(rawFov / 2) / aspect)
+      : rawFov;
+    const focalPixels = viewportHeight / (2 * Math.tan(verticalFov / 2));
     const cameraPosition = this.viewer.camera.positionWC;
-    const cartographic = Cartographic.fromCartesian(cameraPosition, Ellipsoid.WGS84);
-    const date = JulianDate.toDate(time);
-    const inSpaceCamera = Boolean(cartographic && cartographic.height > 100_000);
-    const sunAltitude = inSpaceCamera || !cartographic
-      ? -90
-      : solarAltitudeDegrees(date, cartographic.latitude / DEG, cartographic.longitude / DEG);
-    const nextNightFactor = inSpaceCamera ? 1 : clamp((-sunAltitude - 3.0) / 12.0, 0, 1);
-    if (Math.abs(nextNightFactor - this.nightFactor) > 0.015) {
-      this.nightFactor = nextNightFactor;
-      this.applyVisibility();
-    }
 
     const gst = greenwichApparentSiderealRadians(time);
     const precession = precessionAngles(time);
-    const radius = STAR_FIELD_SHELL_RADIUS_M;
+
     for (const handle of this.handles) {
       const ra = handle.entry.raHours * HOUR;
       const dec = handle.entry.decDegrees * DEG;
@@ -278,10 +246,18 @@ export class ConstellationArtOverlay {
       const hourAngle = apparentRa - gst;
       const cosDec = Math.cos(apparentDec);
       const position = handle.position;
-      position.x = radius * cosDec * Math.cos(hourAngle);
-      position.y = radius * cosDec * Math.sin(hourAngle);
-      position.z = radius * Math.sin(apparentDec);
+      position.x = STAR_FIELD_SHELL_RADIUS_M * cosDec * Math.cos(hourAngle);
+      position.y = STAR_FIELD_SHELL_RADIUS_M * cosDec * Math.sin(hourAngle);
+      position.z = STAR_FIELD_SHELL_RADIUS_M * Math.sin(apparentDec);
       handle.billboard.position = position;
+
+      const distance = Math.max(1, Cartesian3.distance(cameraPosition, position));
+      const halfAngularWidth = clamp(handle.entry.widthDegrees, 4, 28) * this.scale * DEG / 2;
+      const widthPixels = 2 * focalPixels * Math.tan(halfAngularWidth)
+        * (STAR_FIELD_SHELL_RADIUS_M / distance);
+      const safeWidth = clamp(widthPixels, 8, viewportWidth * 1.5);
+      handle.billboard.width = safeWidth;
+      handle.billboard.height = safeWidth / Math.max(0.25, handle.aspectRatio);
     }
   }
 }
