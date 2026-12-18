@@ -283,7 +283,7 @@ const DRONE_LOOK_PITCH_MAX_RAD = 1.76;
 const OVERHEAD_CAMERA_HEIGHT_M = 850;
 // Top-view zoom: close inspection down to a few metres, out to a full-Earth view.
 const OVERHEAD_CAMERA_MIN_HEIGHT_M = 2;
-const OVERHEAD_CAMERA_MAX_HEIGHT_M = 20_000_000;
+const OVERHEAD_CAMERA_MAX_HEIGHT_M = 2_000_000_000; // 100,000 km · wide Earth overview
 const SIMULATION_RATE = 300; // 5 simulated minutes per real second.
 // Axele de înclinare vizuală în spațiul local al nodului Body (după axis-correction-ul din GLB).
 // Pitch (W/S) = în jurul axei laterale, roll (A/D) = în jurul axei longitudinale.
@@ -955,6 +955,7 @@ function EclipseDisc({ result }: { result: EclipseResult }) {
 }
 
 // SOLAR_ECLIPSE_SHADOW_CONES_V1
+// OVERHEAD_CAMERA_PAN_ZOOM_V1
 export default function App() {
   const globeHost = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<Viewer | null>(null);
@@ -979,6 +980,8 @@ export default function App() {
   const droneReferenceElevationRef = useRef(227);
   const droneAltitudeOffsetRef = useRef(DRONE_START_REFERENCE_OFFSET_M);
   const dronePointerRef = useRef({ active: false, dx: 0, dy: 0 });
+  // OVERHEAD_CAMERA_PAN_ZOOM_V1 · map drag state; separate from flight look.
+  const overheadPanRef = useRef({ active: false, lastX: 0, lastY: 0, moved: false });
   const requestIdRef = useRef(0);
   const clockPlayingRef = useRef(false);
   const opticsModeRef = useRef(false);
@@ -2045,13 +2048,29 @@ export default function App() {
     URL.revokeObjectURL(url);
   }, [localCircumstancesResult, localObserverSnapshot]);
 
+  // OVERHEAD_CAMERA_PAN_ZOOM_V1 · in top view zoom by moving the camera along
+  // the local nadir axis. FOV-only zoom cannot produce a useful full-Earth view.
+  const scaleOverheadCameraHeight = useCallback((factor: number) => {
+    const viewer = viewerRef.current;
+    if (!viewer || viewer.isDestroyed() || !Number.isFinite(factor) || factor <= 0) return;
+    overheadCameraHeightRef.current = clamp(
+      overheadCameraHeightRef.current * factor,
+      OVERHEAD_CAMERA_MIN_HEIGHT_M,
+      OVERHEAD_CAMERA_MAX_HEIGHT_M,
+    );
+    viewer.scene.requestRender();
+  }, []);
+
   const zoomBy = useCallback((direction: -1 | 1) => {
-    // Global zoom is optical in every camera mode, with or without a target.
-    // FOV changes only; camera position, chase distance and drone altitude stay put.
+    if (cameraModeRef.current === 'overhead') {
+      scaleOverheadCameraHeight(direction > 0 ? 1.25 : 0.8);
+      return;
+    }
+    // All non-overhead modes retain the existing optical/FOV zoom behaviour.
     setOpticsFovValue(
       clamp(opticsFovRef.current * (direction > 0 ? 1.25 : 0.8), 0.00001, 135),
     );
-  }, [setOpticsFovValue]);
+  }, [setOpticsFovValue, scaleOverheadCameraHeight]);
 
   const selectCameraPerspective = useCallback((nextMode: CameraMode) => {
     const state = droneStateRef.current;
@@ -2505,18 +2524,90 @@ export default function App() {
           setOpticsMessage('Tracking released. Free drone camera controls are active.');
         }
 
-        if (cameraModeRef.current === 'overhead') return;
+        if (cameraModeRef.current === 'overhead') {
+          overheadPanRef.current.active = true;
+          overheadPanRef.current.lastX = event.clientX;
+          overheadPanRef.current.lastY = event.clientY;
+          overheadPanRef.current.moved = false;
+          host.style.cursor = 'grabbing';
+          event.preventDefault();
+          host.setPointerCapture?.(event.pointerId);
+          return;
+        }
         dronePointerRef.current.active = true;
         dronePointerRef.current.dx = 0;
         dronePointerRef.current.dy = 0;
         host.setPointerCapture?.(event.pointerId);
       };
       onPointerMove = (event) => {
+        if (overheadPanRef.current.active) {
+          if (event.buttons === 0) {
+            overheadPanRef.current.active = false;
+            host.style.cursor = 'grab';
+            return;
+          }
+
+          const dx = event.clientX - overheadPanRef.current.lastX;
+          const dy = event.clientY - overheadPanRef.current.lastY;
+          overheadPanRef.current.lastX = event.clientX;
+          overheadPanRef.current.lastY = event.clientY;
+          if (Math.abs(dx) + Math.abs(dy) < 0.01) return;
+          if (Math.abs(dx) + Math.abs(dy) >= 1.5) overheadPanRef.current.moved = true;
+
+          const currentViewer = activeViewer();
+          const state = droneStateRef.current;
+          if (!currentViewer || !state) return;
+
+          const canvasHeight = Math.max(1, currentViewer.canvas.clientHeight);
+          const aspect = Math.max(0.01, currentViewer.canvas.clientWidth / canvasHeight);
+          const frustum = currentViewer.camera.frustum;
+          const horizontalOrVerticalFov = frustum && 'fov' in frustum && typeof frustum.fov === 'number'
+            ? frustum.fov
+            : CesiumMath.toRadians(90);
+          const verticalFov = aspect >= 1
+            ? 2 * Math.atan(Math.tan(horizontalOrVerticalFov / 2) / aspect)
+            : horizontalOrVerticalFov;
+          const observerHeightAboveGround = Math.max(0, state.altitude - droneReferenceElevationRef.current);
+          const cameraHeight = Math.max(
+            OVERHEAD_CAMERA_MIN_HEIGHT_M,
+            overheadCameraHeightRef.current + observerHeightAboveGround,
+          );
+          const metresPerPixel = (2 * cameraHeight * Math.tan(verticalFov / 2)) / canvasHeight;
+
+          // Dragging the map right moves the observer west; dragging down moves
+          // the observer north, so the globe follows the pointer like a map.
+          const eastMetres = -dx * metresPerPixel;
+          const northMetres = dy * metresPerPixel;
+          const latitudeRad = CesiumMath.toRadians(state.latitude);
+          const sinLatitude = Math.sin(latitudeRad);
+          const eccentricitySquared = 6.69437999014e-3;
+          const w = 1 - eccentricitySquared * sinLatitude * sinLatitude;
+          const meridionalRadius = 6378137.0 * (1 - eccentricitySquared) / Math.pow(w, 1.5);
+          const primeVerticalRadius = 6378137.0 / Math.sqrt(w);
+          const nextLatitudeRad = latitudeRad + northMetres / meridionalRadius;
+          state.latitude = clamp(CesiumMath.toDegrees(nextLatitudeRad), -89.9, 89.9);
+          const longitudeScale = Math.max(0.01, Math.cos(latitudeRad));
+          state.longitude = wrapLongitude(
+            state.longitude + CesiumMath.toDegrees(eastMetres / (primeVerticalRadius * longitudeScale)),
+          );
+          state.velocityEast = 0;
+          state.velocityNorth = 0;
+          state.velocityUp = 0;
+          setLatitude(state.latitude.toFixed(5));
+          setLongitude(state.longitude.toFixed(5));
+          currentViewer.scene.requestRender();
+          return;
+        }
+
         if (!dronePointerRef.current.active || event.buttons === 0) return;
         dronePointerRef.current.dx += event.movementX;
         dronePointerRef.current.dy += event.movementY;
       };
-      onPointerUp = () => { dronePointerRef.current.active = false; };
+      onPointerUp = () => {
+        dronePointerRef.current.active = false;
+        overheadPanRef.current.active = false;
+        if (cameraModeRef.current === 'overhead') host.style.cursor = 'grab';
+      };
       host.addEventListener('pointerdown', onPointerDown);
       window.addEventListener('pointermove', onPointerMove);
       window.addEventListener('pointerup', onPointerUp);
@@ -2529,8 +2620,12 @@ export default function App() {
 
         event.preventDefault();
         const multiplier = Math.exp(event.deltaY * 0.0012);
-        // Wheel zoom always changes FOV, in ground/overhead mode and whether
-        // a celestial target is selected or not. It never translates the camera.
+        if (cameraModeRef.current === 'overhead') {
+          // Wheel down raises the nadir camera; wheel up lowers it.
+          scaleOverheadCameraHeight(multiplier);
+          return;
+        }
+        // Other modes keep their established optical/FOV zoom behaviour.
         const currentViewer = activeViewer();
         const frustum = currentViewer?.camera.frustum;
         const actualFov = frustum && 'fov' in frustum && typeof frustum.fov === 'number'
@@ -2652,6 +2747,10 @@ export default function App() {
 
       clickHandler = new ScreenSpaceEventHandler(viewer.scene.canvas);
       clickHandler.setInputAction((movement: { position: Cartesian2 }) => {
+        if (cameraModeRef.current === 'overhead' && overheadPanRef.current.moved) {
+          overheadPanRef.current.moved = false;
+          return; // A drag pans the map; it is not a click-to-teleport.
+        }
         if (selectAstronomicalBodyAt(movement.position)) return;
         if (cameraModeRef.current !== 'overhead') return;
         const current = activeViewer();
@@ -5322,7 +5421,7 @@ export default function App() {
           </>
         ) : cameraMode === 'overhead' ? (
           <>
-            <span>CLICK TERRAIN · TELEPORT DRONE</span>
+            <span>DRAG MAP · PAN / CLICK · TELEPORT DRONE</span>
             <span>SCROLL OR ± · ZOOM</span>
             <span>TOP-DOWN · NADIR</span>
           </>
