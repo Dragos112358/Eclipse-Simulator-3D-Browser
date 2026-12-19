@@ -40,11 +40,14 @@ type ConeDefinition = {
   color: Color;
 };
 
+// SOLAR_SHADOW_DISTINCT_UMBRA_PENUMBRA_ANTUMBRA_V1
 export type SolarShadowAppearance = {
   umbraColor: string;
   umbraOpacity: number;
   penumbraColor: string;
   penumbraOpacity: number;
+  antumbraColor: string;
+  antumbraOpacity: number;
 };
 
 const WGS84_A_M = 6_378_137.0;
@@ -63,6 +66,7 @@ const CONE_REBUILD_INTERVAL_MS = 40.0;
 
 const DEFAULT_UMBRA_CSS = '#080D19';
 const DEFAULT_PENUMBRA_CSS = '#33291B';
+const DEFAULT_ANTUMBRA_CSS = '#49306A';
 
 // SOLAR_SHADOW_ANGULAR_COVERAGE_PRECISION_V4
 const GROUND_SHADOW_FRAGMENT_SHADER = String.raw`
@@ -75,8 +79,10 @@ uniform float u_sunRadiusM;
 uniform float u_moonRadiusM;
 uniform vec4 u_umbraColor;
 uniform vec4 u_penumbraColor;
+uniform vec4 u_antumbraColor;
 uniform float u_showUmbra;
 uniform float u_showPenumbra;
+uniform float u_showAntumbra;
 
 const float SHADOW_PI = 3.14159265358979323846;
 const float SHADOW_WGS84_A = 6378137.0;
@@ -173,22 +179,33 @@ void main(void)
     float outerContactMask = smoothstep(-outerContactAA, outerContactAA, outerContactMargin);
     float smoothCoverage = coverage * outerContactMask;
 
-    // The total umbra exists only where the Moon's apparent disc fully
-    // contains the Sun's apparent disc. Antialias only that signed boundary.
-    float containmentMargin = moonAngularRadius - separation - sunAngularRadius;
-    float containmentAA = max(fwidth(containmentMargin), 2.0e-7);
-    float umbraMask = smoothstep(-containmentAA, containmentAA, containmentMargin);
+    // Total umbra: the Moon fully contains the apparent solar disc.
+    float umbraContainmentMargin = moonAngularRadius - separation - sunAngularRadius;
+    float umbraContainmentAA = max(fwidth(umbraContainmentMargin), 2.0e-7);
+    float umbraMask = smoothstep(-umbraContainmentAA, umbraContainmentAA, umbraContainmentMargin);
+
+    // Antumbra: the apparent solar disc fully contains the Moon. It is a
+    // different physical region from total umbra and receives its own colour.
+    float antumbraContainmentMargin = sunAngularRadius - separation - moonAngularRadius;
+    float antumbraContainmentAA = max(fwidth(antumbraContainmentMargin), 2.0e-7);
+    float antumbraMask = smoothstep(-antumbraContainmentAA, antumbraContainmentAA, antumbraContainmentMargin);
+
+    // The penumbra channel owns only the partial-overlap annulus outside the
+    // umbra/antumbra cores, regardless of which individual layers are visible.
+    float penumbraMask = smoothCoverage * (1.0 - umbraMask) * (1.0 - antumbraMask);
 
     vec3 shaded = sceneColor.rgb;
     if (u_showPenumbra > 0.5 && u_penumbraColor.a > 0.0) {
-        float partialMask = smoothCoverage;
-        if (u_showUmbra > 0.5) partialMask *= (1.0 - umbraMask);
-        float alpha = clamp(u_penumbraColor.a * partialMask, 0.0, 1.0);
+        float alpha = clamp(u_penumbraColor.a * penumbraMask, 0.0, 1.0);
         shaded = mix(shaded, czm_gammaCorrect(u_penumbraColor.rgb), alpha);
     }
     if (u_showUmbra > 0.5 && u_umbraColor.a > 0.0) {
         float alpha = clamp(u_umbraColor.a * umbraMask, 0.0, 1.0);
         shaded = mix(shaded, czm_gammaCorrect(u_umbraColor.rgb), alpha);
+    }
+    if (u_showAntumbra > 0.5 && u_antumbraColor.a > 0.0) {
+        float alpha = clamp(u_antumbraColor.a * smoothCoverage * antumbraMask, 0.0, 1.0);
+        shaded = mix(shaded, czm_gammaCorrect(u_antumbraColor.rgb), alpha);
     }
 
     out_FragColor = vec4(shaded, sceneColor.a);
@@ -206,10 +223,6 @@ function finiteCartesian(value: Cartesian3 | undefined): value is Cartesian3 {
 function parseAppearanceColor(css: string, opacity: number, fallbackCss: string): Color {
   const parsed = Color.fromCssColorString(css) ?? Color.fromCssColorString(fallbackCss) ?? Color.WHITE;
   return new Color(parsed.red, parsed.green, parsed.blue, clamp(opacity, 0, 1));
-}
-
-function withScaledAlpha(color: Color, factor: number): Color {
-  return new Color(color.red, color.green, color.blue, clamp(color.alpha * factor, 0, 1));
 }
 
 function addConeGeometry(definition: ConeDefinition): ConeMeshData | null {
@@ -327,8 +340,10 @@ export class SolarEclipseShadowCones {
 
   private showUmbraCone = false;
   private showPenumbraCone = false;
+  private showAntumbraCone = false;
   private showUmbraGroundProjection = false;
   private showPenumbraGroundProjection = false;
+  private showAntumbraGroundProjection = false;
 
   private latestSun: Cartesian3 | null = null;
   private latestMoon: Cartesian3 | null = null;
@@ -343,6 +358,7 @@ export class SolarEclipseShadowCones {
 
   private umbraColor = parseAppearanceColor(DEFAULT_UMBRA_CSS, 0.54, DEFAULT_UMBRA_CSS);
   private penumbraColor = parseAppearanceColor(DEFAULT_PENUMBRA_CSS, 0.17, DEFAULT_PENUMBRA_CSS);
+  private antumbraColor = parseAppearanceColor(DEFAULT_ANTUMBRA_CSS, 0.46, DEFAULT_ANTUMBRA_CSS);
 
   constructor(viewer: Viewer) {
     this.viewer = viewer;
@@ -356,24 +372,29 @@ export class SolarEclipseShadowCones {
         u_moonRadiusM: () => this.latestMoonRadiusKm * 1000,
         u_umbraColor: () => this.umbraColor,
         u_penumbraColor: () => this.penumbraColor,
+        u_antumbraColor: () => this.antumbraColor,
         u_showUmbra: () => this.showUmbraGroundProjection ? 1.0 : 0.0,
         u_showPenumbra: () => this.showPenumbraGroundProjection ? 1.0 : 0.0,
+        u_showAntumbra: () => this.showAntumbraGroundProjection ? 1.0 : 0.0,
       },
     }));
     groundStage.enabled = false;
     this.groundProjectionStage = groundStage;
   }
 
-  setVisibility(showUmbra: boolean, showPenumbra: boolean): void {
-    if (this.showUmbraCone === showUmbra && this.showPenumbraCone === showPenumbra) return;
+  setVisibility(showUmbra: boolean, showPenumbra: boolean, showAntumbra: boolean): void {
+    if (this.showUmbraCone === showUmbra && this.showPenumbraCone === showPenumbra &&
+        this.showAntumbraCone === showAntumbra) return;
     this.showUmbraCone = showUmbra;
     this.showPenumbraCone = showPenumbra;
+    this.showAntumbraCone = showAntumbra;
     this.rebuildCones();
   }
 
-  setGroundProjectionVisibility(showUmbra: boolean, showPenumbra: boolean): void {
+  setGroundProjectionVisibility(showUmbra: boolean, showPenumbra: boolean, showAntumbra: boolean): void {
     this.showUmbraGroundProjection = showUmbra;
     this.showPenumbraGroundProjection = showPenumbra;
+    this.showAntumbraGroundProjection = showAntumbra;
     this.updateGroundProjectionStage();
     if (!this.viewer.isDestroyed()) this.viewer.scene.requestRender();
   }
@@ -381,10 +402,13 @@ export class SolarEclipseShadowCones {
   setAppearance(settings: SolarShadowAppearance): void {
     const nextUmbra = parseAppearanceColor(settings.umbraColor, settings.umbraOpacity, DEFAULT_UMBRA_CSS);
     const nextPenumbra = parseAppearanceColor(settings.penumbraColor, settings.penumbraOpacity, DEFAULT_PENUMBRA_CSS);
-    const changed = !Color.equals(this.umbraColor, nextUmbra) || !Color.equals(this.penumbraColor, nextPenumbra);
+    const nextAntumbra = parseAppearanceColor(settings.antumbraColor, settings.antumbraOpacity, DEFAULT_ANTUMBRA_CSS);
+    const changed = !Color.equals(this.umbraColor, nextUmbra) ||
+      !Color.equals(this.penumbraColor, nextPenumbra) || !Color.equals(this.antumbraColor, nextAntumbra);
     if (!changed) return;
     this.umbraColor = nextUmbra;
     this.penumbraColor = nextPenumbra;
+    this.antumbraColor = nextAntumbra;
     // Ground-stage uniforms read these colour objects every rendered frame.
     // Only the comparatively small 3D cone meshes need rebuilding here.
     this.rebuildCones();
@@ -398,8 +422,8 @@ export class SolarEclipseShadowCones {
     moonRadiusKm: number,
   ): void {
     if (this.viewer.isDestroyed()) return;
-    const anyVisible = this.showUmbraCone || this.showPenumbraCone ||
-      this.showUmbraGroundProjection || this.showPenumbraGroundProjection;
+    const anyVisible = this.showUmbraCone || this.showPenumbraCone || this.showAntumbraCone ||
+      this.showUmbraGroundProjection || this.showPenumbraGroundProjection || this.showAntumbraGroundProjection;
 
     if (!finiteCartesian(sunEcef) || !finiteCartesian(moonEcef)) {
       this.latestSun = null;
@@ -422,7 +446,7 @@ export class SolarEclipseShadowCones {
     this.updateGroundProjectionStage();
 
     if (!anyVisible) return;
-    if (!this.showUmbraCone && !this.showPenumbraCone) {
+    if (!this.showUmbraCone && !this.showPenumbraCone && !this.showAntumbraCone) {
       if (this.conePrimitives.length > 0) this.removeConePrimitives();
       this.lastConeSun = null;
       this.lastConeMoon = null;
@@ -444,7 +468,7 @@ export class SolarEclipseShadowCones {
     if (!stage || this.viewer.isDestroyed()) return;
     stage.enabled = Boolean(
       this.latestSun && this.latestMoon &&
-      (this.showUmbraGroundProjection || this.showPenumbraGroundProjection)
+      (this.showUmbraGroundProjection || this.showPenumbraGroundProjection || this.showAntumbraGroundProjection)
     );
   }
 
@@ -470,7 +494,7 @@ export class SolarEclipseShadowCones {
   private rebuildCones(now = performance.now()): void {
     this.removeConePrimitives();
     if (this.viewer.isDestroyed() || !this.latestSun || !this.latestMoon ||
-        (!this.showUmbraCone && !this.showPenumbraCone)) {
+        (!this.showUmbraCone && !this.showPenumbraCone && !this.showAntumbraCone)) {
       this.lastConeSun = null;
       this.lastConeMoon = null;
       return;
@@ -506,28 +530,30 @@ export class SolarEclipseShadowCones {
         clipToEarth: true,
         color: this.umbraColor,
       });
+    }
 
-      // Antumbra is the continuation of the central shadow beyond the umbral apex.
-      if (earthAxisHit !== null && umbraLengthM < earthAxisHit) {
-        const antumbraEndFromMoon = distanceToEarthCentrePlane + ANTUMBRA_EXTRA_BEYOND_EARTH_M;
-        const antumbraLengthM = antumbraEndFromMoon - umbraLengthM;
-        if (antumbraLengthM > 1) {
-          const antumbraEnd = new Cartesian3(
-            this.latestMoon.x + direction.x * antumbraEndFromMoon,
-            this.latestMoon.y + direction.y * antumbraEndFromMoon,
-            this.latestMoon.z + direction.z * antumbraEndFromMoon,
-          );
-          const antumbraEndRadiusM = antumbraLengthM * (moonRadiusM / umbraLengthM);
-          this.addCone({
-            start: umbraTip,
-            end: antumbraEnd,
-            startRadiusM: 0,
-            endRadiusM: antumbraEndRadiusM,
-            segments: 64,
-            clipToEarth: true,
-            color: withScaledAlpha(this.umbraColor, 0.76),
-          });
-        }
+    // Antumbra is a separate continuation beyond the umbral apex. It has its
+    // own visibility and colour, rather than inheriting a dimmed umbra tint.
+    if (this.showAntumbraCone && this.antumbraColor.alpha > 0 &&
+        earthAxisHit !== null && umbraLengthM < earthAxisHit) {
+      const antumbraEndFromMoon = distanceToEarthCentrePlane + ANTUMBRA_EXTRA_BEYOND_EARTH_M;
+      const antumbraLengthM = antumbraEndFromMoon - umbraLengthM;
+      if (antumbraLengthM > 1) {
+        const antumbraEnd = new Cartesian3(
+          this.latestMoon.x + direction.x * antumbraEndFromMoon,
+          this.latestMoon.y + direction.y * antumbraEndFromMoon,
+          this.latestMoon.z + direction.z * antumbraEndFromMoon,
+        );
+        const antumbraEndRadiusM = antumbraLengthM * (moonRadiusM / umbraLengthM);
+        this.addCone({
+          start: umbraTip,
+          end: antumbraEnd,
+          startRadiusM: 0,
+          endRadiusM: antumbraEndRadiusM,
+          segments: 64,
+          clipToEarth: true,
+          color: this.antumbraColor,
+        });
       }
     }
 

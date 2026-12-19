@@ -139,6 +139,8 @@ type SimulatorSettings = {
   umbraShadowOpacity: number;
   penumbraShadowColor: string;
   penumbraShadowOpacity: number;
+  antumbraShadowColor: string;
+  antumbraShadowOpacity: number;
 };
 
 const SIMULATOR_SETTINGS_STORAGE_KEY = 'eclipse-simulator-browser-settings-v1';
@@ -166,6 +168,8 @@ const DEFAULT_SIMULATOR_SETTINGS: SimulatorSettings = {
   umbraShadowOpacity: 0.54,
   penumbraShadowColor: '#33291B',
   penumbraShadowOpacity: 0.17,
+  antumbraShadowColor: '#49306A',
+  antumbraShadowOpacity: 0.46,
 };
 
 const QUALITY_PRESET_VALUES: Record<SettingsQualityPreset, Pick<SimulatorSettings,
@@ -214,6 +218,8 @@ function normalizeSimulatorSettings(input: Partial<SimulatorSettings> | null | u
     umbraShadowOpacity: clampNumber(value.umbraShadowOpacity, DEFAULT_SIMULATOR_SETTINGS.umbraShadowOpacity, 0, 1),
     penumbraShadowColor: normalizeHexColor(value.penumbraShadowColor, DEFAULT_SIMULATOR_SETTINGS.penumbraShadowColor),
     penumbraShadowOpacity: clampNumber(value.penumbraShadowOpacity, DEFAULT_SIMULATOR_SETTINGS.penumbraShadowOpacity, 0, 1),
+    antumbraShadowColor: normalizeHexColor(value.antumbraShadowColor, DEFAULT_SIMULATOR_SETTINGS.antumbraShadowColor),
+    antumbraShadowOpacity: clampNumber(value.antumbraShadowOpacity, DEFAULT_SIMULATOR_SETTINGS.antumbraShadowOpacity, 0, 1),
   };
 }
 
@@ -1117,10 +1123,13 @@ export default function App() {
   const celestialFrameTargetsEcefRef = useRef<Record<string, Cartesian3>>({});
   // SOLAR_ECLIPSE_SHADOW_CONES_V1
   const solarEclipseShadowRef = useRef<SolarEclipseShadowCones | null>(null);
+  // SOLAR_SHADOW_DISTINCT_UMBRA_PENUMBRA_ANTUMBRA_V1
   const showUmbraConeRef = useRef(false);
   const showPenumbraConeRef = useRef(false);
+  const showAntumbraConeRef = useRef(false);
   const showUmbraGroundProjectionRef = useRef(false);
   const showPenumbraGroundProjectionRef = useRef(false);
+  const showAntumbraGroundProjectionRef = useRef(false);
   const celestialHorizonDipRef = useRef(0);
   // VIDEO_EXPORT_MENU_V1: capture state is kept outside React renders so the
   // Cesium render loop and MediaRecorder callbacks share one stable session.
@@ -1197,8 +1206,10 @@ export default function App() {
   const [overlaysPanelOpen, setOverlaysPanelOpen] = useState(false);
   const [showUmbraCone, setShowUmbraCone] = useState(false);
   const [showPenumbraCone, setShowPenumbraCone] = useState(false);
+  const [showAntumbraCone, setShowAntumbraCone] = useState(false);
   const [showUmbraGroundProjection, setShowUmbraGroundProjection] = useState(false);
   const [showPenumbraGroundProjection, setShowPenumbraGroundProjection] = useState(false);
+  const [showAntumbraGroundProjection, setShowAntumbraGroundProjection] = useState(false);
   // SKY_COORDINATE_GRIDS_STELLARIUM_V1
   const [showAzimuthalSkyGrid, setShowAzimuthalSkyGrid] = useState(false);
   const [showEquatorialSkyGrid, setShowEquatorialSkyGrid] = useState(false);
@@ -2481,13 +2492,15 @@ export default function App() {
       viewerRef.current = viewer;
       // SOLAR_ECLIPSE_SHADOW_CONES_V1 · physical ECEF cone renderer.
       solarEclipseShadowRef.current = new SolarEclipseShadowCones(viewer);
-      solarEclipseShadowRef.current.setVisibility(showUmbraConeRef.current, showPenumbraConeRef.current);
-      solarEclipseShadowRef.current.setGroundProjectionVisibility(showUmbraGroundProjectionRef.current, showPenumbraGroundProjectionRef.current);
+      solarEclipseShadowRef.current.setVisibility(showUmbraConeRef.current, showPenumbraConeRef.current, showAntumbraConeRef.current);
+      solarEclipseShadowRef.current.setGroundProjectionVisibility(showUmbraGroundProjectionRef.current, showPenumbraGroundProjectionRef.current, showAntumbraGroundProjectionRef.current);
       solarEclipseShadowRef.current.setAppearance({
         umbraColor: startupSettings.umbraShadowColor,
         umbraOpacity: startupSettings.umbraShadowOpacity,
         penumbraColor: startupSettings.penumbraShadowColor,
         penumbraOpacity: startupSettings.penumbraShadowOpacity,
+        antumbraColor: startupSettings.antumbraShadowColor,
+        antumbraOpacity: startupSettings.antumbraShadowOpacity,
       });
       // Cesium uses undefined to let the browser choose the requestAnimationFrame rate.
       (viewer as unknown as { targetFrameRate: number | undefined }).targetFrameRate =
@@ -5374,6 +5387,8 @@ export default function App() {
       umbraOpacity: next.umbraShadowOpacity,
       penumbraColor: next.penumbraShadowColor,
       penumbraOpacity: next.penumbraShadowOpacity,
+      antumbraColor: next.antumbraShadowColor,
+      antumbraOpacity: next.antumbraShadowOpacity,
     });
     try {
       window.localStorage.setItem(SIMULATOR_SETTINGS_STORAGE_KEY, JSON.stringify(next));
@@ -5695,16 +5710,21 @@ export default function App() {
               </section>
 
               <section id="help-anchor-shadows" data-help-section="shadows" className="simulator-settings-section">
-                <div className="simulator-settings-section-title"><span>05</span><h3>UMBRA / PENUMBRA &amp; GROUND PROJECTION</h3></div>
+                <div className="simulator-settings-section-title"><span>05</span><h3>UMBRA / PENUMBRA / ANTUMBRA</h3></div>
                 <p className="simulator-settings-hint">These appearance settings apply to both the 3D shadow volumes and their independent terrain-clamped 2D footprints. Changes take effect when you press APPLY SETTINGS.</p>
                 <div className="shadow-style-settings">
                   <div className="shadow-style-card">
-                    <div className="shadow-style-card-title"><strong>UMBRA / ANTUMBRA</strong><small>Central shadow · 3D volume + ground footprint</small></div>
+                    <div className="shadow-style-card-title"><strong>UMBRA</strong><small>Total central shadow · 3D cone + ground core</small></div>
                     <div className="shadow-style-color-row"><label htmlFor="settings-umbra-shadow-color">COLOUR</label><input id="settings-umbra-shadow-color" type="color" value={settingsDraft.umbraShadowColor} onChange={(event) => setSettingsDraft((current) => ({ ...current, umbraShadowColor: event.target.value.toUpperCase() }))}/><output>{settingsDraft.umbraShadowColor}</output></div>
                     <div className="simulator-settings-slider-row"><label htmlFor="settings-umbra-shadow-opacity">Opacity <strong>{Math.round(settingsDraft.umbraShadowOpacity * 100)}%</strong></label><input id="settings-umbra-shadow-opacity" type="range" min="0" max="1" step="0.01" value={settingsDraft.umbraShadowOpacity} onChange={(event) => setSettingsDraft((current) => ({ ...current, umbraShadowOpacity: Number(event.target.value) }))}/></div>
                   </div>
                   <div className="shadow-style-card">
-                    <div className="shadow-style-card-title"><strong>PENUMBRA</strong><small>Outer shadow · 3D volume + ground footprint</small></div>
+                    <div className="shadow-style-card-title"><strong>ANTUMBRA</strong><small>Annular central shadow · 3D continuation + ground core</small></div>
+                    <div className="shadow-style-color-row"><label htmlFor="settings-antumbra-shadow-color">COLOUR</label><input id="settings-antumbra-shadow-color" type="color" value={settingsDraft.antumbraShadowColor} onChange={(event) => setSettingsDraft((current) => ({ ...current, antumbraShadowColor: event.target.value.toUpperCase() }))}/><output>{settingsDraft.antumbraShadowColor}</output></div>
+                    <div className="simulator-settings-slider-row"><label htmlFor="settings-antumbra-shadow-opacity">Opacity <strong>{Math.round(settingsDraft.antumbraShadowOpacity * 100)}%</strong></label><input id="settings-antumbra-shadow-opacity" type="range" min="0" max="1" step="0.01" value={settingsDraft.antumbraShadowOpacity} onChange={(event) => setSettingsDraft((current) => ({ ...current, antumbraShadowOpacity: Number(event.target.value) }))}/></div>
+                  </div>
+                  <div className="shadow-style-card">
+                    <div className="shadow-style-card-title"><strong>PENUMBRA</strong><small>Partial outer shadow · 3D cone + ground transition</small></div>
                     <div className="shadow-style-color-row"><label htmlFor="settings-penumbra-shadow-color">COLOUR</label><input id="settings-penumbra-shadow-color" type="color" value={settingsDraft.penumbraShadowColor} onChange={(event) => setSettingsDraft((current) => ({ ...current, penumbraShadowColor: event.target.value.toUpperCase() }))}/><output>{settingsDraft.penumbraShadowColor}</output></div>
                     <div className="simulator-settings-slider-row"><label htmlFor="settings-penumbra-shadow-opacity">Opacity <strong>{Math.round(settingsDraft.penumbraShadowOpacity * 100)}%</strong></label><input id="settings-penumbra-shadow-opacity" type="range" min="0" max="1" step="0.01" value={settingsDraft.penumbraShadowOpacity} onChange={(event) => setSettingsDraft((current) => ({ ...current, penumbraShadowOpacity: Number(event.target.value) }))}/></div>
                   </div>
@@ -6177,7 +6197,7 @@ export default function App() {
           <label className="solar-shadow-toggle">
             <span className="solar-shadow-copy">
               <strong>Full Umbra Cone (3D)</strong>
-              <small>Umbra; antumbra appears automatically for annular/hybrid cases</small>
+              <small>Converging central shadow cone, terminating at its physical apex.</small>
             </span>
             <input
               type="checkbox"
@@ -6186,7 +6206,23 @@ export default function App() {
                 const enabled = event.target.checked;
                 showUmbraConeRef.current = enabled;
                 setShowUmbraCone(enabled);
-                solarEclipseShadowRef.current?.setVisibility(enabled, showPenumbraConeRef.current);
+                solarEclipseShadowRef.current?.setVisibility(enabled, showPenumbraConeRef.current, showAntumbraConeRef.current);
+              }}
+            />
+          </label>
+          <label className="solar-shadow-toggle">
+            <span className="solar-shadow-copy">
+              <strong>Antumbra Cone (3D)</strong>
+              <small>Diverging continuation beyond the umbral apex; visible for annular/hybrid geometry.</small>
+            </span>
+            <input
+              type="checkbox"
+              checked={showAntumbraCone}
+              onChange={(event) => {
+                const enabled = event.target.checked;
+                showAntumbraConeRef.current = enabled;
+                setShowAntumbraCone(enabled);
+                solarEclipseShadowRef.current?.setVisibility(showUmbraConeRef.current, showPenumbraConeRef.current, enabled);
               }}
             />
           </label>
@@ -6202,21 +6238,33 @@ export default function App() {
                 const enabled = event.target.checked;
                 showPenumbraConeRef.current = enabled;
                 setShowPenumbraCone(enabled);
-                solarEclipseShadowRef.current?.setVisibility(showUmbraConeRef.current, enabled);
+                solarEclipseShadowRef.current?.setVisibility(showUmbraConeRef.current, enabled, showAntumbraConeRef.current);
               }}
             />
           </label>
           <div className="solar-shadow-section-title">GROUND PROJECTIONS · INDEPENDENT TERRAIN LAYERS</div>
           <label className="solar-shadow-toggle">
             <span className="solar-shadow-copy">
-              <strong>Umbra / Antumbra on Ground (2D)</strong>
-              <small>Central shadow footprint, draped over World Terrain; independent of the 3D umbra cone.</small>
+              <strong>Umbra on Ground (2D)</strong>
+              <small>Total central shadow footprint, draped over World Terrain.</small>
             </span>
             <input type="checkbox" checked={showUmbraGroundProjection} onChange={(event) => {
               const enabled = event.target.checked;
               showUmbraGroundProjectionRef.current = enabled;
               setShowUmbraGroundProjection(enabled);
-              solarEclipseShadowRef.current?.setGroundProjectionVisibility(enabled, showPenumbraGroundProjectionRef.current);
+              solarEclipseShadowRef.current?.setGroundProjectionVisibility(enabled, showPenumbraGroundProjectionRef.current, showAntumbraGroundProjectionRef.current);
+            }}/>
+          </label>
+          <label className="solar-shadow-toggle">
+            <span className="solar-shadow-copy">
+              <strong>Antumbra on Ground (2D)</strong>
+              <small>Annular central footprint, using its own colour and opacity.</small>
+            </span>
+            <input type="checkbox" checked={showAntumbraGroundProjection} onChange={(event) => {
+              const enabled = event.target.checked;
+              showAntumbraGroundProjectionRef.current = enabled;
+              setShowAntumbraGroundProjection(enabled);
+              solarEclipseShadowRef.current?.setGroundProjectionVisibility(showUmbraGroundProjectionRef.current, showPenumbraGroundProjectionRef.current, enabled);
             }}/>
           </label>
           <label className="solar-shadow-toggle">
@@ -6228,11 +6276,11 @@ export default function App() {
               const enabled = event.target.checked;
               showPenumbraGroundProjectionRef.current = enabled;
               setShowPenumbraGroundProjection(enabled);
-              solarEclipseShadowRef.current?.setGroundProjectionVisibility(showUmbraGroundProjectionRef.current, enabled);
+              solarEclipseShadowRef.current?.setGroundProjectionVisibility(showUmbraGroundProjectionRef.current, enabled, showAntumbraGroundProjectionRef.current);
             }}/>
           </label>
           <div className="solar-shadow-note">
-            3D volumes and 2D ground footprints have independent visibility. Ground footprints use the physical tangent rays from the DE440 Sun/Moon positions, intersect WGS84, then classify only terrain so the colours follow slopes and valleys rather than floating above the ground.
+            Umbra, antumbra and penumbra have separate visibility and appearance controls. The 2D shader classifies the local visible surface from the apparent Sun/Moon discs, while the 3D cones use the physical DE440 ECEF geometry.
           </div>
         </aside>
       )}
