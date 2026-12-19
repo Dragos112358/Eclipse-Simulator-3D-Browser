@@ -242,10 +242,13 @@ export class EclipseOpticalEffects {
       return;
     }
 
-    const observerToSun = Cartesian3.subtract(input.sunEcef, input.observerPositionEcef, new Cartesian3());
-    const observerToMoon = Cartesian3.subtract(input.moonEcef, input.observerPositionEcef, new Cartesian3());
-    const sunDistance = Cartesian3.magnitude(observerToSun);
-    const moonDistance = Cartesian3.magnitude(observerToMoon);
+    // Use the actual camera origin for angular geometry and screen-space placement.
+    // This is the same origin used by CelestialDiscRenderer; using the drone observer
+    // here introduces parallax when the camera and observer positions differ.
+    const cameraToSun = Cartesian3.subtract(input.sunEcef, input.cameraPositionEcef, new Cartesian3());
+    const cameraToMoon = Cartesian3.subtract(input.moonEcef, input.cameraPositionEcef, new Cartesian3());
+    const sunDistance = Cartesian3.magnitude(cameraToSun);
+    const moonDistance = Cartesian3.magnitude(cameraToMoon);
     const sunRadiusM = input.sunRadiusKm * 1000;
     const moonRadiusM = input.moonRadiusKm * 1000;
     if (!(sunDistance > sunRadiusM && moonDistance > moonRadiusM && moonDistance < sunDistance)) {
@@ -253,11 +256,11 @@ export class EclipseOpticalEffects {
       return;
     }
 
-    Cartesian3.divideByScalar(observerToSun, sunDistance, observerToSun);
-    Cartesian3.divideByScalar(observerToMoon, moonDistance, observerToMoon);
+    Cartesian3.divideByScalar(cameraToSun, sunDistance, cameraToSun);
+    Cartesian3.divideByScalar(cameraToMoon, moonDistance, cameraToMoon);
     const separation = Math.atan2(
-      Cartesian3.magnitude(Cartesian3.cross(observerToSun, observerToMoon, new Cartesian3())),
-      clamp(Cartesian3.dot(observerToSun, observerToMoon), -1, 1),
+      Cartesian3.magnitude(Cartesian3.cross(cameraToSun, cameraToMoon, new Cartesian3())),
+      clamp(Cartesian3.dot(cameraToSun, cameraToMoon), -1, 1),
     );
     const sunAngularRadius = Math.asin(clamp(sunRadiusM / sunDistance, 0, 0.999999999));
     const moonAngularRadius = Math.asin(clamp(moonRadiusM / moonDistance, 0, 0.999999999));
@@ -271,16 +274,12 @@ export class EclipseOpticalEffects {
       return;
     }
 
-    // Reuse the same observer-based DE440 directions as the Sun/Moon discs.
-    // Camera-relative vectors would create a parallax mismatch between the photosphere,
-    // lunar silhouette, Bailey beads and diamond-ring flash.
-    const cameraToSun = Cartesian3.clone(observerToSun, new Cartesian3());
-    const cameraToMoon = Cartesian3.clone(observerToMoon, new Cartesian3());
+    // cameraToSun/cameraToMoon are the normalized vectors used by the solar-disc
+    // renderer too, so the diamond flash and Bailey beads stay locked to the lunar limb.
 
     const sunProxyDistance = input.visualDistanceM + SOLAR_PROXY_DEPTH_OFFSET_M;
     const sunProxyRadius = Math.tan(sunAngularRadius) * sunProxyDistance;
     const moonProxyRadius = Math.tan(moonAngularRadius) * input.visualDistanceM;
-    const moonProxyCenter = pointOnProxySphere(input.cameraPositionEcef, cameraToMoon, input.visualDistanceM);
 
     // The totality corona sits behind the Moon so the lunar disc naturally masks
     // its centre through Cesium's depth buffer.
