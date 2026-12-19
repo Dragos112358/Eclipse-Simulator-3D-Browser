@@ -39,6 +39,31 @@ function canvasToDataUrl(canvas: HTMLCanvasElement): string {
   return canvas.toDataURL('image/png');
 }
 
+// SOLAR_RADIANCE_HALO_V1
+// Independent screen-space aureole. It is not part of the solar photosphere
+// and therefore cannot change the measured solar limb or the lunar mask.
+function createSolarRadianceCanvas(): HTMLCanvasElement {
+  const size = DISC_SIZE * 2;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Could not create the solar-radiance canvas.');
+  const c = size * 0.5;
+  const r = DISC_SIZE * 0.5;
+  const gradient = ctx.createRadialGradient(c, c, r * 0.82, c, c, r * 1.94);
+  // Extremely bright inner aureole, fading smoothly to transparent.
+  gradient.addColorStop(0.00, 'rgba(255,255,255,1.00)');
+  gradient.addColorStop(0.13, 'rgba(255,255,255,0.92)');
+  gradient.addColorStop(0.31, 'rgba(255,255,248,0.62)');
+  gradient.addColorStop(0.56, 'rgba(255,246,225,0.28)');
+  gradient.addColorStop(0.78, 'rgba(255,235,200,0.10)');
+  gradient.addColorStop(1.00, 'rgba(255,220,170,0.00)');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, size, size);
+  return canvas;
+}
+
 function createSunBallCanvas(): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = DISC_SIZE;
@@ -299,6 +324,9 @@ export class CelestialDiscRenderer {
   private readonly viewer: Viewer;
   private readonly collection: BillboardCollection;
   private readonly sunDisc: DiscBillboard;
+  private readonly sunRadiance: DiscBillboard;
+  private readonly solarRadianceCanvas = createSolarRadianceCanvas();
+  private readonly solarRadianceImageUrl = canvasToDataUrl(this.solarRadianceCanvas);
   private readonly moonDisc: DiscBillboard;
   private readonly sunCanvas = createSunBallCanvas();
   private readonly sunImageUrl = canvasToDataUrl(this.sunCanvas);
@@ -347,6 +375,19 @@ export class CelestialDiscRenderer {
       horizontalOrigin: HorizontalOrigin.CENTER,
       verticalOrigin: VerticalOrigin.CENTER,
       show: false,
+    });
+    // Independent halo: add it before the opaque Sun/Moon discs, so the
+    // exact white photosphere and the black lunar silhouette stay in front.
+    this.sunRadiance = this.collection.add({
+      image: this.solarRadianceImageUrl,
+      position: Cartesian3.ZERO,
+      width: 1,
+      height: 1,
+      sizeInMeters: false,
+      horizontalOrigin: HorizontalOrigin.CENTER,
+      verticalOrigin: VerticalOrigin.CENTER,
+      show: false,
+      disableDepthTestDistance: Number.POSITIVE_INFINITY,
     });
     this.moonDisc = this.collection.add({
       image: this.moonImageUrl,
@@ -439,6 +480,11 @@ export class CelestialDiscRenderer {
     );
     this.sunDisc.width = sunPixels;
     this.sunDisc.height = sunPixels;
+    // About 3.85x solar diameter: dramatic bloom without enlarging the Sun.
+    this.sunRadiance.position = this.sunDisc.position;
+    this.sunRadiance.width = sunPixels * 3.85;
+    this.sunRadiance.height = sunPixels * 3.85;
+    this.sunRadiance.show = true;
     this.moonDisc.width = moonPixels;
     this.moonDisc.height = moonPixels;
 
@@ -448,6 +494,7 @@ export class CelestialDiscRenderer {
     if (!sunScreen) {
       this.updateEyeAdaptation(0, false, 0, 0);
       this.sunDisc.show = false;
+      this.sunRadiance.show = false;
       this.moonDisc.show = false;
       return;
     }
@@ -563,6 +610,7 @@ export class CelestialDiscRenderer {
     if (this.destroyed) return;
     this.updateEyeAdaptation(0, false, 0, 0);
     this.sunDisc.show = false;
+    this.sunRadiance.show = false;
     this.moonDisc.show = false;
     this.viewer.scene.requestRender();
   }
