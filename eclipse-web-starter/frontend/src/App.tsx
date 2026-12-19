@@ -135,6 +135,10 @@ type SimulatorSettings = {
   startLatitude: number;
   startLongitude: number;
   startAltitudeOffset: number;
+  umbraShadowColor: string;
+  umbraShadowOpacity: number;
+  penumbraShadowColor: string;
+  penumbraShadowOpacity: number;
 };
 
 const SIMULATOR_SETTINGS_STORAGE_KEY = 'eclipse-simulator-browser-settings-v1';
@@ -158,6 +162,10 @@ const DEFAULT_SIMULATOR_SETTINGS: SimulatorSettings = {
   startLatitude: INITIAL_LATITUDE,
   startLongitude: INITIAL_LONGITUDE,
   startAltitudeOffset: DRONE_START_REFERENCE_OFFSET_M,
+  umbraShadowColor: '#080D19',
+  umbraShadowOpacity: 0.54,
+  penumbraShadowColor: '#33291B',
+  penumbraShadowOpacity: 0.17,
 };
 
 const QUALITY_PRESET_VALUES: Record<SettingsQualityPreset, Pick<SimulatorSettings,
@@ -167,6 +175,10 @@ const QUALITY_PRESET_VALUES: Record<SettingsQualityPreset, Pick<SimulatorSetting
   quality: { terrainQuality: 'quality', cacheTiles: 768, resolutionScale: 90, fpsLimit: 60 },
   ultra: { terrainQuality: 'ultra', cacheTiles: 1024, resolutionScale: 100, fpsLimit: 60 },
 };
+
+function normalizeHexColor(raw: unknown, fallback: string): string {
+  return typeof raw === 'string' && /^#[0-9a-f]{6}$/i.test(raw) ? raw.toUpperCase() : fallback;
+}
 
 function normalizeSimulatorSettings(input: Partial<SimulatorSettings> | null | undefined): SimulatorSettings {
   const value = { ...DEFAULT_SIMULATOR_SETTINGS, ...(input ?? {}) } as SimulatorSettings;
@@ -198,6 +210,10 @@ function normalizeSimulatorSettings(input: Partial<SimulatorSettings> | null | u
     startLatitude: clampNumber(value.startLatitude, DEFAULT_SIMULATOR_SETTINGS.startLatitude, -89.9, 89.9),
     startLongitude: clampNumber(value.startLongitude, DEFAULT_SIMULATOR_SETTINGS.startLongitude, -180, 180),
     startAltitudeOffset: clampNumber(value.startAltitudeOffset, DEFAULT_SIMULATOR_SETTINGS.startAltitudeOffset, 0.6, 12000),
+    umbraShadowColor: normalizeHexColor(value.umbraShadowColor, DEFAULT_SIMULATOR_SETTINGS.umbraShadowColor),
+    umbraShadowOpacity: clampNumber(value.umbraShadowOpacity, DEFAULT_SIMULATOR_SETTINGS.umbraShadowOpacity, 0, 1),
+    penumbraShadowColor: normalizeHexColor(value.penumbraShadowColor, DEFAULT_SIMULATOR_SETTINGS.penumbraShadowColor),
+    penumbraShadowOpacity: clampNumber(value.penumbraShadowOpacity, DEFAULT_SIMULATOR_SETTINGS.penumbraShadowOpacity, 0, 1),
   };
 }
 
@@ -1045,6 +1061,7 @@ function EclipseDisc({ result }: { result: EclipseResult }) {
 }
 
 // SOLAR_ECLIPSE_SHADOW_CONES_V1
+// SOLAR_SHADOW_GROUND_PROJECTIONS_AND_STYLE_V1
 // OVERHEAD_CAMERA_PAN_ZOOM_V1
 // OVERHEAD_CLICK_TERRAIN_FIX_V1
 export default function App() {
@@ -1102,6 +1119,8 @@ export default function App() {
   const solarEclipseShadowRef = useRef<SolarEclipseShadowCones | null>(null);
   const showUmbraConeRef = useRef(false);
   const showPenumbraConeRef = useRef(false);
+  const showUmbraGroundProjectionRef = useRef(false);
+  const showPenumbraGroundProjectionRef = useRef(false);
   const celestialHorizonDipRef = useRef(0);
   // VIDEO_EXPORT_MENU_V1: capture state is kept outside React renders so the
   // Cesium render loop and MediaRecorder callbacks share one stable session.
@@ -1178,6 +1197,8 @@ export default function App() {
   const [overlaysPanelOpen, setOverlaysPanelOpen] = useState(false);
   const [showUmbraCone, setShowUmbraCone] = useState(false);
   const [showPenumbraCone, setShowPenumbraCone] = useState(false);
+  const [showUmbraGroundProjection, setShowUmbraGroundProjection] = useState(false);
+  const [showPenumbraGroundProjection, setShowPenumbraGroundProjection] = useState(false);
   // SKY_COORDINATE_GRIDS_STELLARIUM_V1
   const [showAzimuthalSkyGrid, setShowAzimuthalSkyGrid] = useState(false);
   const [showEquatorialSkyGrid, setShowEquatorialSkyGrid] = useState(false);
@@ -2461,6 +2482,13 @@ export default function App() {
       // SOLAR_ECLIPSE_SHADOW_CONES_V1 · physical ECEF cone renderer.
       solarEclipseShadowRef.current = new SolarEclipseShadowCones(viewer);
       solarEclipseShadowRef.current.setVisibility(showUmbraConeRef.current, showPenumbraConeRef.current);
+      solarEclipseShadowRef.current.setGroundProjectionVisibility(showUmbraGroundProjectionRef.current, showPenumbraGroundProjectionRef.current);
+      solarEclipseShadowRef.current.setAppearance({
+        umbraColor: startupSettings.umbraShadowColor,
+        umbraOpacity: startupSettings.umbraShadowOpacity,
+        penumbraColor: startupSettings.penumbraShadowColor,
+        penumbraOpacity: startupSettings.penumbraShadowOpacity,
+      });
       // Cesium uses undefined to let the browser choose the requestAnimationFrame rate.
       (viewer as unknown as { targetFrameRate: number | undefined }).targetFrameRate =
         startupSettings.fpsLimit === 0 ? undefined : startupSettings.fpsLimit;
@@ -5341,6 +5369,12 @@ export default function App() {
     mouseSensitivityRef.current = next.mouseSensitivity;
     setSimulatorSettings(next);
     setSettingsDraft(next);
+    solarEclipseShadowRef.current?.setAppearance({
+      umbraColor: next.umbraShadowColor,
+      umbraOpacity: next.umbraShadowOpacity,
+      penumbraColor: next.penumbraShadowColor,
+      penumbraOpacity: next.penumbraShadowOpacity,
+    });
     try {
       window.localStorage.setItem(SIMULATOR_SETTINGS_STORAGE_KEY, JSON.stringify(next));
     } catch (storageError) {
@@ -5660,9 +5694,22 @@ export default function App() {
                 <p className="simulator-settings-hint">Search for a city, enter exact latitude / longitude, or click the 2D world map. Drag to pan and use the mouse wheel or + / − controls to zoom. The selected location is saved as the next launch point only after you press APPLY SETTINGS.</p>
               </section>
 
-              <section id="help-anchor-shadows" data-help-section="shadows" className="simulator-settings-section simulator-settings-unavailable">
+              <section id="help-anchor-shadows" data-help-section="shadows" className="simulator-settings-section">
                 <div className="simulator-settings-section-title"><span>05</span><h3>UMBRA / PENUMBRA &amp; GROUND PROJECTION</h3></div>
-                <p>The current browser frontend does not yet create the Unreal umbra/penumbra cone meshes or the 2D ground-projection geometry. Therefore this panel does not expose colour or visibility sliders that would only change saved values without changing the 3D scene. Those controls can be enabled after the shadow renderer itself is ported to Cesium.</p>
+                <p className="simulator-settings-hint">These appearance settings apply to both the 3D shadow volumes and their independent terrain-clamped 2D footprints. Changes take effect when you press APPLY SETTINGS.</p>
+                <div className="shadow-style-settings">
+                  <div className="shadow-style-card">
+                    <div className="shadow-style-card-title"><strong>UMBRA / ANTUMBRA</strong><small>Central shadow · 3D volume + ground footprint</small></div>
+                    <div className="shadow-style-color-row"><label htmlFor="settings-umbra-shadow-color">COLOUR</label><input id="settings-umbra-shadow-color" type="color" value={settingsDraft.umbraShadowColor} onChange={(event) => setSettingsDraft((current) => ({ ...current, umbraShadowColor: event.target.value.toUpperCase() }))}/><output>{settingsDraft.umbraShadowColor}</output></div>
+                    <div className="simulator-settings-slider-row"><label htmlFor="settings-umbra-shadow-opacity">Opacity <strong>{Math.round(settingsDraft.umbraShadowOpacity * 100)}%</strong></label><input id="settings-umbra-shadow-opacity" type="range" min="0" max="1" step="0.01" value={settingsDraft.umbraShadowOpacity} onChange={(event) => setSettingsDraft((current) => ({ ...current, umbraShadowOpacity: Number(event.target.value) }))}/></div>
+                  </div>
+                  <div className="shadow-style-card">
+                    <div className="shadow-style-card-title"><strong>PENUMBRA</strong><small>Outer shadow · 3D volume + ground footprint</small></div>
+                    <div className="shadow-style-color-row"><label htmlFor="settings-penumbra-shadow-color">COLOUR</label><input id="settings-penumbra-shadow-color" type="color" value={settingsDraft.penumbraShadowColor} onChange={(event) => setSettingsDraft((current) => ({ ...current, penumbraShadowColor: event.target.value.toUpperCase() }))}/><output>{settingsDraft.penumbraShadowColor}</output></div>
+                    <div className="simulator-settings-slider-row"><label htmlFor="settings-penumbra-shadow-opacity">Opacity <strong>{Math.round(settingsDraft.penumbraShadowOpacity * 100)}%</strong></label><input id="settings-penumbra-shadow-opacity" type="range" min="0" max="1" step="0.01" value={settingsDraft.penumbraShadowOpacity} onChange={(event) => setSettingsDraft((current) => ({ ...current, penumbraShadowOpacity: Number(event.target.value) }))}/></div>
+                  </div>
+                </div>
+                <p className="simulator-settings-hint">Ground footprints are classified on Cesium World Terrain only. If the complete cone boundary does not intersect the WGS84 ellipsoid, no closed ground footprint is drawn for that shadow.</p>
               </section>
 
               <section id="help-anchor-credits" data-help-section="credits" className="simulator-settings-section">
@@ -6159,9 +6206,33 @@ export default function App() {
               }}
             />
           </label>
+          <div className="solar-shadow-section-title">GROUND PROJECTIONS · INDEPENDENT TERRAIN LAYERS</div>
+          <label className="solar-shadow-toggle">
+            <span className="solar-shadow-copy">
+              <strong>Umbra / Antumbra on Ground (2D)</strong>
+              <small>Central shadow footprint, draped over World Terrain; independent of the 3D umbra cone.</small>
+            </span>
+            <input type="checkbox" checked={showUmbraGroundProjection} onChange={(event) => {
+              const enabled = event.target.checked;
+              showUmbraGroundProjectionRef.current = enabled;
+              setShowUmbraGroundProjection(enabled);
+              solarEclipseShadowRef.current?.setGroundProjectionVisibility(enabled, showPenumbraGroundProjectionRef.current);
+            }}/>
+          </label>
+          <label className="solar-shadow-toggle">
+            <span className="solar-shadow-copy">
+              <strong>Penumbra on Ground (2D)</strong>
+              <small>Outer partial-eclipse footprint, draped over World Terrain; independent of the 3D penumbra cone.</small>
+            </span>
+            <input type="checkbox" checked={showPenumbraGroundProjection} onChange={(event) => {
+              const enabled = event.target.checked;
+              showPenumbraGroundProjectionRef.current = enabled;
+              setShowPenumbraGroundProjection(enabled);
+              solarEclipseShadowRef.current?.setGroundProjectionVisibility(showUmbraGroundProjectionRef.current, enabled);
+            }}/>
+          </label>
           <div className="solar-shadow-note">
-            Physical ECEF positions · DE440 radii · WGS84 ray/ellipsoid clipping.
-            The volumes follow the simulation clock and are independent of the camera-relative Sun/Moon models.
+            3D volumes and 2D ground footprints have independent visibility. Ground footprints use the physical tangent rays from the DE440 Sun/Moon positions, intersect WGS84, then classify only terrain so the colours follow slopes and valleys rather than floating above the ground.
           </div>
         </aside>
       )}

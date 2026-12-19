@@ -512,3 +512,19 @@
   .simulator-settings-start-location-display strong { text-align: left; }
 }
 
+
+
+/* SOLAR_SHADOW_GROUND_PROJECTIONS_AND_STYLE_V1 · appearance controls for physical shadow volumes and terrain footprints. */
+.shadow-style-settings { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.shadow-style-card { min-width: 0; padding: 11px; border: 1px solid rgba(177,191,215,.18); border-radius: 5px; background: rgba(5,13,25,.26); }
+.shadow-style-card-title { display: flex; flex-direction: column; gap: 3px; margin-bottom: 8px; }
+.shadow-style-card-title strong { color: #edf5fc; font-size: 10px; font-weight: 900; letter-spacing: .06em; }
+.shadow-style-card-title small { color: #aeb8c9; font-size: 9px; line-height: 1.35; }
+.shadow-style-color-row { display: grid; grid-template-columns: 1fr 42px auto; align-items: center; gap: 8px; min-height: 36px; border-bottom: 1px solid rgba(177,191,215,.10); }
+.shadow-style-color-row label { color: #dce5f0; font-size: 9px; font-weight: 800; letter-spacing: .07em; }
+.shadow-style-color-row input[type="color"] { width: 40px; height: 27px; padding: 2px; border: 1px solid rgba(177,191,215,.3); border-radius: 4px; background: #394457; cursor: pointer; }
+.shadow-style-color-row output { color: #a9bad0; font: 9px ui-monospace,monospace; }
+.shadow-style-card .simulator-settings-slider-row { padding-top: 9px; border-bottom: 0; }
+.shadow-style-card .simulator-settings-slider-row > label { font-size: 10px; }
+.shadow-style-card .simulator-settings-slider-row strong { color: #9ee3a8; }
+@media (max-width: 560px) { .shadow-style-settings { grid-template-columns: 1fr; } }

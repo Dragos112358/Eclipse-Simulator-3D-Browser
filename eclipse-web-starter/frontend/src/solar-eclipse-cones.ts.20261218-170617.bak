@@ -1,0 +1,749 @@
+import {
+  ArcType,
+  BoundingSphere,
+  Cartesian3,
+  Cartographic,
+  ClassificationType,
+  Color,
+  ColorGeometryInstanceAttribute,
+  ComponentDatatype,
+  Ellipsoid,
+  Geometry,
+  GeometryAttribute,
+  GeometryInstance,
+  GroundPrimitive,
+  Math as CesiumMath,
+  PerInstanceColorAppearance,
+  PolygonGeometry,
+  PolygonHierarchy,
+  Primitive,
+  PrimitiveType,
+  type Viewer,
+} from 'cesium';
+
+/**
+ * SOLAR_SHADOW_GROUND_PROJECTIONS_AND_STYLE_V1
+ * Physical solar-eclipse volumes and independent terrain-clamped ground footprints.
+ *
+ * Inputs are physical, global ECEF positions from the frontend DE440 interpolation.
+ * The 3D volumes are ordinary Cesium primitives; the 2D footprints are
+ * GroundPrimitives classified against TERRAIN only, so they drape over the
+ * terrain surface without colouring building roofs or other 3D Tiles.
+ */
+
+type ConeMeshData = {
+  positions: Float64Array;
+  normals: Float32Array;
+  indices: Uint16Array;
+};
+
+type ConeDefinition = {
+  start: Cartesian3;
+  end: Cartesian3;
+  startRadiusM: number;
+  endRadiusM: number;
+  segments: number;
+  clipToEarth: boolean;
+  color: Color;
+};
+
+export type SolarShadowAppearance = {
+  umbraColor: string;
+  umbraOpacity: number;
+  penumbraColor: string;
+  penumbraOpacity: number;
+};
+
+const WGS84_A_M = 6_378_137.0;
+const WGS84_B_M = 6_356_752.314245;
+const UNREAL_EARTH_CLIP_INSET_M = 10_500.0;
+const ANTUMBRA_EXTRA_BEYOND_EARTH_M = 5_000_000.0;
+const PENUMBRA_FAR_LENGTH_M = 400_000_000.0;
+const CONE_REBUILD_EPSILON_M = 12.0;
+const CONE_REBUILD_INTERVAL_MS = 120.0;
+const GROUND_REBUILD_EPSILON_M = 100.0;
+const GROUND_REBUILD_INTERVAL_MS = 700.0;
+const GROUND_PROJECTION_SEGMENTS = 72;
+const GROUND_PROJECTION_RADIAL_STEPS = 12;
+const GROUND_PROJECTION_GRANULARITY = CesiumMath.toRadians(0.25);
+
+const DEFAULT_UMBRA_CSS = '#080D19';
+const DEFAULT_PENUMBRA_CSS = '#33291B';
+
+function clamp(value: number, minimum: number, maximum: number): number {
+  return Math.min(maximum, Math.max(minimum, value));
+}
+
+function finiteCartesian(value: Cartesian3 | undefined): value is Cartesian3 {
+  return Boolean(value) && Number.isFinite(value!.x) && Number.isFinite(value!.y) && Number.isFinite(value!.z);
+}
+
+function parseAppearanceColor(css: string, opacity: number, fallbackCss: string): Color {
+  const parsed = Color.fromCssColorString(css) ?? Color.fromCssColorString(fallbackCss) ?? Color.WHITE;
+  return new Color(parsed.red, parsed.green, parsed.blue, clamp(opacity, 0, 1));
+}
+
+function withScaledAlpha(color: Color, factor: number): Color {
+  return new Color(color.red, color.green, color.blue, clamp(color.alpha * factor, 0, 1));
+}
+
+function addConeGeometry(definition: ConeDefinition): ConeMeshData | null {
+  const axis = Cartesian3.subtract(definition.end, definition.start, new Cartesian3());
+  const length = Cartesian3.magnitude(axis);
+  if (!Number.isFinite(length) || length < 1 || definition.segments < 8) return null;
+  Cartesian3.normalize(axis, axis);
+
+  let up = Cartesian3.UNIT_Z;
+  if (Math.abs(Cartesian3.dot(axis, up)) > 0.999) up = Cartesian3.UNIT_X;
+  const right = Cartesian3.normalize(Cartesian3.cross(axis, up, new Cartesian3()), new Cartesian3());
+  up = Cartesian3.normalize(Cartesian3.cross(right, axis, new Cartesian3()), new Cartesian3());
+
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+  const step = (Math.PI * 2) / definition.segments;
+
+  for (let i = 0; i <= definition.segments; i += 1) {
+    const angle = i * step;
+    const radial = new Cartesian3(
+      right.x * Math.cos(angle) + up.x * Math.sin(angle),
+      right.y * Math.cos(angle) + up.y * Math.sin(angle),
+      right.z * Math.cos(angle) + up.z * Math.sin(angle),
+    );
+    const rayStart = new Cartesian3(
+      definition.start.x + radial.x * definition.startRadiusM,
+      definition.start.y + radial.y * definition.startRadiusM,
+      definition.start.z + radial.z * definition.startRadiusM,
+    );
+    const theoreticalEnd = new Cartesian3(
+      definition.end.x + radial.x * definition.endRadiusM,
+      definition.end.y + radial.y * definition.endRadiusM,
+      definition.end.z + radial.z * definition.endRadiusM,
+    );
+    const ray = Cartesian3.subtract(theoreticalEnd, rayStart, new Cartesian3());
+    const theoreticalDistance = Cartesian3.magnitude(ray);
+    if (!Number.isFinite(theoreticalDistance) || theoreticalDistance < 1e-6) return null;
+    Cartesian3.divideByScalar(ray, theoreticalDistance, ray);
+
+    let finalDistance = theoreticalDistance;
+    if (definition.clipToEarth) {
+      const earthHit = rayEllipsoidIntersectionDistance(rayStart, ray, UNREAL_EARTH_CLIP_INSET_M);
+      if (earthHit !== null && earthHit > 0 && earthHit < theoreticalDistance) finalDistance = earthHit;
+    }
+
+    const actualEnd = new Cartesian3(
+      rayStart.x + ray.x * finalDistance,
+      rayStart.y + ray.y * finalDistance,
+      rayStart.z + ray.z * finalDistance,
+    );
+    positions.push(rayStart.x, rayStart.y, rayStart.z);
+    normals.push(radial.x, radial.y, radial.z);
+    positions.push(actualEnd.x, actualEnd.y, actualEnd.z);
+    normals.push(radial.x, radial.y, radial.z);
+  }
+
+  const centerStartIndex = (definition.segments + 1) * 2;
+  positions.push(definition.start.x, definition.start.y, definition.start.z);
+  normals.push(-axis.x, -axis.y, -axis.z);
+  for (let i = 0; i < definition.segments; i += 1) {
+    const base = i * 2;
+    indices.push(
+      base, base + 2, base + 1,
+      base + 1, base + 2, base + 3,
+      centerStartIndex, base + 2, base,
+    );
+  }
+
+  return {
+    positions: new Float64Array(positions),
+    normals: new Float32Array(normals),
+    indices: new Uint16Array(indices),
+  };
+}
+
+/** Return the first positive ray distance to the WGS84 ellipsoid. */
+function rayEllipsoidIntersectionDistance(
+  origin: Cartesian3,
+  direction: Cartesian3,
+  insetM = 0,
+): number | null {
+  const a = WGS84_A_M - insetM;
+  const b = WGS84_B_M - insetM;
+  if (a <= 0 || b <= 0) return null;
+  const ox = origin.x / a;
+  const oy = origin.y / a;
+  const oz = origin.z / b;
+  const dx = direction.x / a;
+  const dy = direction.y / a;
+  const dz = direction.z / b;
+  const qa = dx * dx + dy * dy + dz * dz;
+  const qb = 2 * (ox * dx + oy * dy + oz * dz);
+  const qc = ox * ox + oy * oy + oz * oz - 1;
+  const discriminant = qb * qb - 4 * qa * qc;
+  if (!(qa > 0) || discriminant < 0) return null;
+  const root = Math.sqrt(Math.max(0, discriminant));
+  const t0 = (-qb - root) / (2 * qa);
+  const t1 = (-qb + root) / (2 * qa);
+  if (t0 > 0) return t0;
+  if (t1 > 0) return t1;
+  return null;
+}
+
+/**
+ * Sample rays throughout the physical shadow cross-section and intersect them
+ * with WGS84. A local azimuthal-equidistant chart + convex hull turns the hit
+ * cloud into a closed terrain polygon. Unlike connecting only the outer tangent
+ * rays, this also handles partial footprints clipped by the Earth's limb.
+ */
+function createGroundFootprint(
+  moonEcef: Cartesian3,
+  sunToMoonDirection: Cartesian3,
+  sunMoonDistanceM: number,
+  sunRadiusM: number,
+  moonRadiusM: number,
+  kind: 'umbra' | 'penumbra',
+): Cartesian3[] | null {
+  const slopeNumerator = kind === 'umbra'
+    ? sunRadiusM - moonRadiusM
+    : sunRadiusM + moonRadiusM;
+  const slope = slopeNumerator / sunMoonDistanceM;
+  if (!Number.isFinite(slope) || slope <= 0) return null;
+
+  let up = Cartesian3.UNIT_Z;
+  if (Math.abs(Cartesian3.dot(sunToMoonDirection, up)) > 0.999) up = Cartesian3.UNIT_X;
+  const right = Cartesian3.normalize(
+    Cartesian3.cross(sunToMoonDirection, up, new Cartesian3()),
+    new Cartesian3(),
+  );
+  up = Cartesian3.normalize(Cartesian3.cross(right, sunToMoonDirection, new Cartesian3()), new Cartesian3());
+
+  const intersections: Cartesian3[] = [];
+  for (let radialStep = 1; radialStep <= GROUND_PROJECTION_RADIAL_STEPS; radialStep += 1) {
+    const fraction = radialStep / GROUND_PROJECTION_RADIAL_STEPS;
+    for (let i = 0; i < GROUND_PROJECTION_SEGMENTS; i += 1) {
+      const angle = (i / GROUND_PROJECTION_SEGMENTS) * Math.PI * 2;
+      const radial = new Cartesian3(
+        right.x * Math.cos(angle) + up.x * Math.sin(angle),
+        right.y * Math.cos(angle) + up.y * Math.sin(angle),
+        right.z * Math.cos(angle) + up.z * Math.sin(angle),
+      );
+      const rayStart = new Cartesian3(
+        moonEcef.x + radial.x * moonRadiusM * fraction,
+        moonEcef.y + radial.y * moonRadiusM * fraction,
+        moonEcef.z + radial.z * moonRadiusM * fraction,
+      );
+      // Umbra rays converge toward the axis; penumbra rays diverge away from it.
+      const signedSlope = (kind === 'umbra' ? -1 : 1) * slope * fraction;
+      const rayDirection = new Cartesian3(
+        sunToMoonDirection.x + radial.x * signedSlope,
+        sunToMoonDirection.y + radial.y * signedSlope,
+        sunToMoonDirection.z + radial.z * signedSlope,
+      );
+      Cartesian3.normalize(rayDirection, rayDirection);
+      const hitDistance = rayEllipsoidIntersectionDistance(rayStart, rayDirection, 0);
+      if (hitDistance === null || !Number.isFinite(hitDistance) || hitDistance <= 0) continue;
+      const hit = new Cartesian3(
+        rayStart.x + rayDirection.x * hitDistance,
+        rayStart.y + rayDirection.y * hitDistance,
+        rayStart.z + rayDirection.z * hitDistance,
+      );
+      if (finiteCartesian(hit)) intersections.push(hit);
+    }
+  }
+  if (intersections.length < 24) return null;
+
+  // Use the mean ECEF hit direction as the tangent-chart origin. The solar
+  // shadow footprint is bounded to one visible Earth hemisphere, so the
+  // azimuthal-equidistant projection remains well behaved for this purpose.
+  const mean = new Cartesian3();
+  for (const point of intersections) Cartesian3.add(mean, point, mean);
+  Cartesian3.divideByScalar(mean, intersections.length, mean);
+  const centre = Ellipsoid.WGS84.cartesianToCartographic(mean, new Cartographic());
+  if (!centre || !Number.isFinite(centre.longitude) || !Number.isFinite(centre.latitude)) return null;
+
+  type ProjectedPoint = { x: number; y: number; position: Cartesian3 };
+  const earthMeanRadiusM = 6_371_008.8;
+  const sinLat0 = Math.sin(centre.latitude);
+  const cosLat0 = Math.cos(centre.latitude);
+  const projected: ProjectedPoint[] = [];
+  for (const position of intersections) {
+    const cartographic = Ellipsoid.WGS84.cartesianToCartographic(position, new Cartographic());
+    if (!cartographic) continue;
+    const deltaLon = Math.atan2(
+      Math.sin(cartographic.longitude - centre.longitude),
+      Math.cos(cartographic.longitude - centre.longitude),
+    );
+    const sinLat = Math.sin(cartographic.latitude);
+    const cosLat = Math.cos(cartographic.latitude);
+    const cosCentral = clamp(
+      sinLat0 * sinLat + cosLat0 * cosLat * Math.cos(deltaLon),
+      -1,
+      1,
+    );
+    const centralAngle = Math.acos(cosCentral);
+    const sinCentral = Math.sin(centralAngle);
+    const scale = centralAngle < 1e-8 ? 1 :
+      sinCentral > 1e-8 ? centralAngle / sinCentral : centralAngle / 1e-8;
+    const x = earthMeanRadiusM * scale * cosLat * Math.sin(deltaLon);
+    const y = earthMeanRadiusM * scale * (
+      cosLat0 * sinLat - sinLat0 * cosLat * Math.cos(deltaLon)
+    );
+    if (Number.isFinite(x) && Number.isFinite(y)) projected.push({ x, y, position });
+  }
+  if (projected.length < 12) return null;
+
+  projected.sort((a, b) => a.x - b.x || a.y - b.y);
+  const cross = (o: ProjectedPoint, a: ProjectedPoint, b: ProjectedPoint) =>
+    (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const lower: ProjectedPoint[] = [];
+  for (const point of projected) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], point) <= 0) lower.pop();
+    lower.push(point);
+  }
+  const upper: ProjectedPoint[] = [];
+  for (let i = projected.length - 1; i >= 0; i -= 1) {
+    const point = projected[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], point) <= 0) upper.pop();
+    upper.push(point);
+  }
+  lower.pop();
+  upper.pop();
+  const hull = [...lower, ...upper];
+  if (hull.length < 3) return null;
+  return hull.map((point) => point.position);
+}
+
+export class SolarEclipseShadowCones {
+  private readonly viewer: Viewer;
+  private conePrimitives: Primitive[] = [];
+  private groundPrimitives: GroundPrimitive[] = [];
+  private pendingGroundPrimitives: GroundPrimitive[] = [];
+  private pendingGroundReadyHandler: (() => void) | null = null;
+  private pendingGroundGeneration = 0;
+
+  private showUmbraCone = false;
+  private showPenumbraCone = false;
+  private showUmbraGroundProjection = false;
+  private showPenumbraGroundProjection = false;
+
+  private latestSun: Cartesian3 | null = null;
+  private latestMoon: Cartesian3 | null = null;
+  private latestSunRadiusKm = 0;
+  private latestMoonRadiusKm = 0;
+
+  private lastConeSun: Cartesian3 | null = null;
+  private lastConeMoon: Cartesian3 | null = null;
+  private lastConeSunRadiusKm = 0;
+  private lastConeMoonRadiusKm = 0;
+  private lastConeBuildAt = 0;
+
+  private lastGroundSun: Cartesian3 | null = null;
+  private lastGroundMoon: Cartesian3 | null = null;
+  private lastGroundSunRadiusKm = 0;
+  private lastGroundMoonRadiusKm = 0;
+  private lastGroundBuildAt = 0;
+
+  private umbraColor = parseAppearanceColor(DEFAULT_UMBRA_CSS, 0.54, DEFAULT_UMBRA_CSS);
+  private penumbraColor = parseAppearanceColor(DEFAULT_PENUMBRA_CSS, 0.17, DEFAULT_PENUMBRA_CSS);
+
+  constructor(viewer: Viewer) {
+    this.viewer = viewer;
+  }
+
+  setVisibility(showUmbra: boolean, showPenumbra: boolean): void {
+    if (this.showUmbraCone === showUmbra && this.showPenumbraCone === showPenumbra) return;
+    this.showUmbraCone = showUmbra;
+    this.showPenumbraCone = showPenumbra;
+    this.rebuildCones();
+  }
+
+  setGroundProjectionVisibility(showUmbra: boolean, showPenumbra: boolean): void {
+    if (this.showUmbraGroundProjection === showUmbra && this.showPenumbraGroundProjection === showPenumbra) return;
+    this.showUmbraGroundProjection = showUmbra;
+    this.showPenumbraGroundProjection = showPenumbra;
+    this.rebuildGroundProjections();
+  }
+
+  setAppearance(settings: SolarShadowAppearance): void {
+    const nextUmbra = parseAppearanceColor(settings.umbraColor, settings.umbraOpacity, DEFAULT_UMBRA_CSS);
+    const nextPenumbra = parseAppearanceColor(settings.penumbraColor, settings.penumbraOpacity, DEFAULT_PENUMBRA_CSS);
+    const changed = !Color.equals(this.umbraColor, nextUmbra) || !Color.equals(this.penumbraColor, nextPenumbra);
+    if (!changed) return;
+    this.umbraColor = nextUmbra;
+    this.penumbraColor = nextPenumbra;
+    this.rebuildCones();
+    this.rebuildGroundProjections();
+  }
+
+  update(
+    sunEcef: Cartesian3 | undefined,
+    moonEcef: Cartesian3 | undefined,
+    sunRadiusKm: number,
+    moonRadiusKm: number,
+  ): void {
+    if (this.viewer.isDestroyed()) return;
+    const anyVisible = this.showUmbraCone || this.showPenumbraCone ||
+      this.showUmbraGroundProjection || this.showPenumbraGroundProjection;
+    if (!anyVisible) return;
+    if (!finiteCartesian(sunEcef) || !finiteCartesian(moonEcef)) {
+      this.latestSun = null;
+      this.latestMoon = null;
+      this.removeConePrimitives();
+      this.clearGroundPrimitives();
+      this.lastConeSun = null;
+      this.lastGroundSun = null;
+      return;
+    }
+
+    this.latestSun = Cartesian3.clone(sunEcef, new Cartesian3());
+    this.latestMoon = Cartesian3.clone(moonEcef, new Cartesian3());
+    this.latestSunRadiusKm = Number.isFinite(sunRadiusKm) && sunRadiusKm > 0 ? sunRadiusKm : 695_700;
+    this.latestMoonRadiusKm = Number.isFinite(moonRadiusKm) && moonRadiusKm > 0 ? moonRadiusKm : 1_737.4;
+    const now = performance.now();
+
+    if (this.showUmbraCone || this.showPenumbraCone) {
+      const coneMoved = !this.lastConeSun || !this.lastConeMoon ||
+        Cartesian3.distance(this.lastConeSun, this.latestSun) >= CONE_REBUILD_EPSILON_M ||
+        Cartesian3.distance(this.lastConeMoon, this.latestMoon) >= CONE_REBUILD_EPSILON_M ||
+        this.lastConeSunRadiusKm !== this.latestSunRadiusKm || this.lastConeMoonRadiusKm !== this.latestMoonRadiusKm;
+      if (coneMoved && (this.lastConeBuildAt === 0 || now - this.lastConeBuildAt >= CONE_REBUILD_INTERVAL_MS)) {
+        this.rebuildCones(now);
+      }
+    } else if (this.conePrimitives.length > 0) {
+      this.removeConePrimitives();
+      this.lastConeSun = null;
+      this.lastConeMoon = null;
+    }
+
+    if (this.showUmbraGroundProjection || this.showPenumbraGroundProjection) {
+      const groundMoved = !this.lastGroundSun || !this.lastGroundMoon ||
+        Cartesian3.distance(this.lastGroundSun, this.latestSun) >= GROUND_REBUILD_EPSILON_M ||
+        Cartesian3.distance(this.lastGroundMoon, this.latestMoon) >= GROUND_REBUILD_EPSILON_M ||
+        this.lastGroundSunRadiusKm !== this.latestSunRadiusKm || this.lastGroundMoonRadiusKm !== this.latestMoonRadiusKm;
+      // Do not cancel an in-flight terrain classification: let the newest
+      // footprint finish, then refresh it at a bounded cadence.
+      if (groundMoved && this.pendingGroundPrimitives.length === 0 &&
+          (this.lastGroundBuildAt === 0 || now - this.lastGroundBuildAt >= GROUND_REBUILD_INTERVAL_MS)) {
+        this.rebuildGroundProjections(now);
+      }
+    } else if (this.groundPrimitives.length > 0 || this.pendingGroundPrimitives.length > 0) {
+      this.clearGroundPrimitives();
+      this.lastGroundSun = null;
+      this.lastGroundMoon = null;
+    }
+  }
+
+  clear(): void {
+    this.removeConePrimitives();
+    this.clearGroundPrimitives();
+    this.latestSun = null;
+    this.latestMoon = null;
+    this.lastConeSun = null;
+    this.lastConeMoon = null;
+    this.lastGroundSun = null;
+    this.lastGroundMoon = null;
+    this.lastConeBuildAt = 0;
+    this.lastGroundBuildAt = 0;
+  }
+
+  destroy(): void {
+    this.clear();
+  }
+
+  private rebuildCones(now = performance.now()): void {
+    this.removeConePrimitives();
+    if (this.viewer.isDestroyed() || !this.latestSun || !this.latestMoon ||
+        (!this.showUmbraCone && !this.showPenumbraCone)) {
+      this.lastConeSun = null;
+      this.lastConeMoon = null;
+      return;
+    }
+
+    const sunToMoon = Cartesian3.subtract(this.latestMoon, this.latestSun, new Cartesian3());
+    const sunMoonDistance = Cartesian3.magnitude(sunToMoon);
+    if (!Number.isFinite(sunMoonDistance) || sunMoonDistance < 1) return;
+    const direction = Cartesian3.normalize(sunToMoon, sunToMoon);
+    const sunRadiusM = this.latestSunRadiusKm * 1000;
+    const moonRadiusM = this.latestMoonRadiusKm * 1000;
+    if (sunRadiusM <= moonRadiusM) return;
+
+    const earthAxisHit = rayEllipsoidIntersectionDistance(this.latestMoon, direction, 0);
+    const distanceToEarthCentrePlane = -(
+      this.latestMoon.x * direction.x + this.latestMoon.y * direction.y + this.latestMoon.z * direction.z
+    );
+
+    const umbraLengthM = (moonRadiusM * sunMoonDistance) / (sunRadiusM - moonRadiusM);
+    const umbraTip = new Cartesian3(
+      this.latestMoon.x + direction.x * umbraLengthM,
+      this.latestMoon.y + direction.y * umbraLengthM,
+      this.latestMoon.z + direction.z * umbraLengthM,
+    );
+
+    if (this.showUmbraCone && this.umbraColor.alpha > 0) {
+      this.addCone({
+        start: this.latestMoon,
+        end: umbraTip,
+        startRadiusM: moonRadiusM,
+        endRadiusM: 0,
+        segments: 64,
+        clipToEarth: true,
+        color: this.umbraColor,
+      });
+
+      // Antumbra is the continuation of the central shadow beyond the umbral apex.
+      if (earthAxisHit !== null && umbraLengthM < earthAxisHit) {
+        const antumbraEndFromMoon = distanceToEarthCentrePlane + ANTUMBRA_EXTRA_BEYOND_EARTH_M;
+        const antumbraLengthM = antumbraEndFromMoon - umbraLengthM;
+        if (antumbraLengthM > 1) {
+          const antumbraEnd = new Cartesian3(
+            this.latestMoon.x + direction.x * antumbraEndFromMoon,
+            this.latestMoon.y + direction.y * antumbraEndFromMoon,
+            this.latestMoon.z + direction.z * antumbraEndFromMoon,
+          );
+          const antumbraEndRadiusM = antumbraLengthM * (moonRadiusM / umbraLengthM);
+          this.addCone({
+            start: umbraTip,
+            end: antumbraEnd,
+            startRadiusM: 0,
+            endRadiusM: antumbraEndRadiusM,
+            segments: 64,
+            clipToEarth: true,
+            color: withScaledAlpha(this.umbraColor, 0.76),
+          });
+        }
+      }
+    }
+
+    if (this.showPenumbraCone && this.penumbraColor.alpha > 0) {
+      const penumbraVirtualLengthM = (moonRadiusM * sunMoonDistance) / (sunRadiusM + moonRadiusM);
+      let penumbraLengthM: number;
+      if (distanceToEarthCentrePlane > 0) {
+        penumbraLengthM = distanceToEarthCentrePlane + (earthAxisHit !== null ? WGS84_A_M * 0.5 : WGS84_A_M);
+      } else {
+        penumbraLengthM = PENUMBRA_FAR_LENGTH_M;
+      }
+      penumbraLengthM = Math.max(1, penumbraLengthM);
+      const penumbraEndRadiusM = moonRadiusM *
+        ((penumbraVirtualLengthM + penumbraLengthM) / penumbraVirtualLengthM);
+      const penumbraEnd = new Cartesian3(
+        this.latestMoon.x + direction.x * penumbraLengthM,
+        this.latestMoon.y + direction.y * penumbraLengthM,
+        this.latestMoon.z + direction.z * penumbraLengthM,
+      );
+      this.addCone({
+        start: this.latestMoon,
+        end: penumbraEnd,
+        startRadiusM: moonRadiusM,
+        endRadiusM: penumbraEndRadiusM,
+        segments: 64,
+        // Stop the volume at the Earth rather than drawing it through the globe.
+        clipToEarth: true,
+        color: this.penumbraColor,
+      });
+    }
+
+    this.lastConeSun = Cartesian3.clone(this.latestSun, new Cartesian3());
+    this.lastConeMoon = Cartesian3.clone(this.latestMoon, new Cartesian3());
+    this.lastConeSunRadiusKm = this.latestSunRadiusKm;
+    this.lastConeMoonRadiusKm = this.latestMoonRadiusKm;
+    this.lastConeBuildAt = now;
+    this.viewer.scene.requestRender();
+  }
+
+  private rebuildGroundProjections(now = performance.now()): void {
+    if (this.viewer.isDestroyed()) return;
+    if (!this.latestSun || !this.latestMoon ||
+        (!this.showUmbraGroundProjection && !this.showPenumbraGroundProjection)) {
+      this.clearGroundPrimitives();
+      this.lastGroundSun = null;
+      this.lastGroundMoon = null;
+      return;
+    }
+
+    const sunToMoon = Cartesian3.subtract(this.latestMoon, this.latestSun, new Cartesian3());
+    const sunMoonDistance = Cartesian3.magnitude(sunToMoon);
+    if (!Number.isFinite(sunMoonDistance) || sunMoonDistance < 1) {
+      this.clearGroundPrimitives();
+      this.lastGroundSun = null;
+      this.lastGroundMoon = null;
+      return;
+    }
+    const direction = Cartesian3.normalize(sunToMoon, sunToMoon);
+    const sunRadiusM = this.latestSunRadiusKm * 1000;
+    const moonRadiusM = this.latestMoonRadiusKm * 1000;
+    if (sunRadiusM <= moonRadiusM) {
+      this.clearGroundPrimitives();
+      this.lastGroundSun = null;
+      this.lastGroundMoon = null;
+      return;
+    }
+
+    const next: GroundPrimitive[] = [];
+    if (this.showUmbraGroundProjection && this.umbraColor.alpha > 0) {
+      const footprint = createGroundFootprint(
+        this.latestMoon, direction, sunMoonDistance, sunRadiusM, moonRadiusM, 'umbra',
+      );
+      if (footprint) {
+        const primitive = this.createGroundPrimitive(footprint, this.umbraColor);
+        if (primitive) next.push(primitive);
+      }
+    }
+    if (this.showPenumbraGroundProjection && this.penumbraColor.alpha > 0) {
+      const footprint = createGroundFootprint(
+        this.latestMoon, direction, sunMoonDistance, sunRadiusM, moonRadiusM, 'penumbra',
+      );
+      if (footprint) {
+        const primitive = this.createGroundPrimitive(footprint, this.penumbraColor);
+        if (primitive) next.push(primitive);
+      }
+    }
+
+    this.replaceGroundPrimitives(next);
+    this.lastGroundSun = Cartesian3.clone(this.latestSun, new Cartesian3());
+    this.lastGroundMoon = Cartesian3.clone(this.latestMoon, new Cartesian3());
+    this.lastGroundSunRadiusKm = this.latestSunRadiusKm;
+    this.lastGroundMoonRadiusKm = this.latestMoonRadiusKm;
+    this.lastGroundBuildAt = now;
+    this.viewer.scene.requestRender();
+  }
+
+  private createGroundPrimitive(positions: Cartesian3[], color: Color): GroundPrimitive | null {
+    if (positions.length < 32 || this.viewer.isDestroyed()) return null;
+    try {
+      const geometry = new PolygonGeometry({
+        polygonHierarchy: new PolygonHierarchy(positions),
+        ellipsoid: Ellipsoid.WGS84,
+        vertexFormat: PerInstanceColorAppearance.FLAT_VERTEX_FORMAT,
+        granularity: GROUND_PROJECTION_GRANULARITY,
+        arcType: ArcType.GEODESIC,
+      });
+      const instance = new GeometryInstance({
+        geometry,
+        attributes: { color: ColorGeometryInstanceAttribute.fromColor(color) },
+      });
+      const primitive = new GroundPrimitive({
+        geometryInstances: instance,
+        appearance: new PerInstanceColorAppearance({ flat: true, translucent: true }),
+        classificationType: ClassificationType.TERRAIN,
+        asynchronous: true,
+        allowPicking: false,
+        releaseGeometryInstances: true,
+      });
+      this.viewer.scene.primitives.add(primitive);
+      return primitive;
+    } catch (error) {
+      console.warn('[Solar shadows] Could not create terrain ground projection:', error);
+      return null;
+    }
+  }
+
+  private replaceGroundPrimitives(next: GroundPrimitive[]): void {
+    this.cancelPendingGroundPrimitives();
+    if (next.length === 0) {
+      this.removeGroundPrimitiveList(this.groundPrimitives);
+      this.groundPrimitives = [];
+      return;
+    }
+
+    const generation = this.pendingGroundGeneration;
+    this.pendingGroundPrimitives = next;
+    const checkReady = () => {
+      if (this.viewer.isDestroyed() || generation !== this.pendingGroundGeneration) return;
+      if (!next.every((primitive) => primitive.ready)) return;
+      this.removeGroundPrimitiveList(this.groundPrimitives);
+      this.groundPrimitives = next;
+      this.pendingGroundPrimitives = [];
+      this.viewer.scene.postRender.removeEventListener(checkReady);
+      if (this.pendingGroundReadyHandler === checkReady) this.pendingGroundReadyHandler = null;
+      this.viewer.scene.requestRender();
+    };
+    this.pendingGroundReadyHandler = checkReady;
+    this.viewer.scene.postRender.addEventListener(checkReady);
+  }
+
+  private cancelPendingGroundPrimitives(): void {
+    this.pendingGroundGeneration += 1;
+    if (this.pendingGroundReadyHandler && !this.viewer.isDestroyed()) {
+      this.viewer.scene.postRender.removeEventListener(this.pendingGroundReadyHandler);
+    }
+    this.pendingGroundReadyHandler = null;
+    this.removeGroundPrimitiveList(this.pendingGroundPrimitives);
+    this.pendingGroundPrimitives = [];
+  }
+
+  private clearGroundPrimitives(): void {
+    this.cancelPendingGroundPrimitives();
+    this.removeGroundPrimitiveList(this.groundPrimitives);
+    this.groundPrimitives = [];
+  }
+
+  private removeGroundPrimitiveList(primitives: GroundPrimitive[]): void {
+    if (this.viewer.isDestroyed()) return;
+    for (const primitive of primitives) {
+      if (!primitive.isDestroyed()) this.viewer.scene.primitives.remove(primitive);
+    }
+  }
+
+  private addCone(definition: ConeDefinition): void {
+    const mesh = addConeGeometry(definition);
+    if (!mesh || this.viewer.isDestroyed()) return;
+    const vertexCount = mesh.positions.length / 3;
+    const stValues = new Float32Array(vertexCount * 2);
+    const tangentValues = new Float32Array(vertexCount * 3);
+    const bitangentValues = new Float32Array(vertexCount * 3);
+    const colorValues = new Float32Array(vertexCount * 4);
+    for (let i = 0; i < vertexCount; i += 1) {
+      tangentValues[i * 3] = 1;
+      bitangentValues[i * 3 + 1] = 1;
+      colorValues[i * 4] = 1;
+      colorValues[i * 4 + 1] = 1;
+      colorValues[i * 4 + 2] = 1;
+      colorValues[i * 4 + 3] = 1;
+    }
+
+    const geometry = new Geometry({
+      attributes: {
+        position: new GeometryAttribute({ componentDatatype: ComponentDatatype.DOUBLE, componentsPerAttribute: 3, values: mesh.positions }),
+        normal: new GeometryAttribute({ componentDatatype: ComponentDatatype.FLOAT, componentsPerAttribute: 3, values: mesh.normals }),
+        st: new GeometryAttribute({ componentDatatype: ComponentDatatype.FLOAT, componentsPerAttribute: 2, values: stValues }),
+        bitangent: new GeometryAttribute({ componentDatatype: ComponentDatatype.FLOAT, componentsPerAttribute: 3, values: bitangentValues }),
+        tangent: new GeometryAttribute({ componentDatatype: ComponentDatatype.FLOAT, componentsPerAttribute: 3, values: tangentValues }),
+        color: new GeometryAttribute({ componentDatatype: ComponentDatatype.FLOAT, componentsPerAttribute: 4, values: colorValues }),
+      },
+      indices: mesh.indices,
+      primitiveType: PrimitiveType.TRIANGLES,
+      boundingSphere: BoundingSphere.fromVertices(mesh.positions),
+    });
+
+    const instance = new GeometryInstance({
+      geometry,
+      attributes: { color: ColorGeometryInstanceAttribute.fromColor(definition.color) },
+    });
+    const primitive = new Primitive({
+      geometryInstances: instance,
+      appearance: new PerInstanceColorAppearance({
+        flat: true,
+        translucent: true,
+        closed: false,
+        renderState: { depthTest: { enabled: true }, depthMask: false },
+      }),
+      asynchronous: false,
+      allowPicking: false,
+      cull: false,
+      releaseGeometryInstances: true,
+    });
+    this.viewer.scene.primitives.add(primitive);
+    this.conePrimitives.push(primitive);
+  }
+
+  private removeConePrimitives(): void {
+    if (this.viewer.isDestroyed()) {
+      this.conePrimitives = [];
+      return;
+    }
+    for (const primitive of this.conePrimitives) {
+      if (!primitive.isDestroyed()) this.viewer.scene.primitives.remove(primitive);
+    }
+    this.conePrimitives = [];
+  }
+}
