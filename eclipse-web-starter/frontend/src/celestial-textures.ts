@@ -1,4 +1,6 @@
 export const PLANET_TEXTURES: Record<string, string> = {
+  Sun: '/textures/planets/Sun.jpg',
+  Moon: '/textures/planets/Moon.jpg',
   Mercury: '/textures/planets/Mercury.jpg',
   Venus: '/textures/planets/Venus.jpg',
   Mars: '/textures/planets/Mars.jpg',

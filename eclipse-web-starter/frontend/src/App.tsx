@@ -35,6 +35,7 @@ import {
 } from 'cesium';
 import { calculateCelestialPositions, calculateLocal, calculatePath, type CelestialBodyPosition, type EclipseResult } from './api';
 import { SolarEclipseShadowCones } from './solar-eclipse-cones';
+import { EclipseOpticalEffects, SOLAR_PROXY_DEPTH_OFFSET_M } from './eclipse-optical-effects';
 import { SkyGridOverlay, SKY_GRID_SHELL_RADIUS_M } from './sky-grid';
 import { StarFieldOverlay, STAR_FIELD_SHELL_RADIUS_M, parseStarCatalogCsv, parseConstellationCsv, STAR_EXTRA_STORAGE_KEY, CONSTELLATION_EXTRA_STORAGE_KEY, type StarCatalogEntry, type StarConstellationSegment, type StarConstellationGroup } from './star-field';
 import { ConstellationArtOverlay } from './constellation-art';
@@ -581,7 +582,10 @@ function calculateLiveSolarDiscTelemetry(
     -1,
     1,
   );
-  const separation = CesiumMath.toDegrees(Math.acos(dot));
+  const crossX = sun.direction_enu[1] * moon.direction_enu[2] - sun.direction_enu[2] * moon.direction_enu[1];
+  const crossY = sun.direction_enu[2] * moon.direction_enu[0] - sun.direction_enu[0] * moon.direction_enu[2];
+  const crossZ = sun.direction_enu[0] * moon.direction_enu[1] - sun.direction_enu[1] * moon.direction_enu[0];
+  const separation = CesiumMath.toDegrees(Math.atan2(Math.hypot(crossX, crossY, crossZ), dot));
   const sumRadii = sunRadius + moonRadius;
   let overlapArea = 0;
   if (separation >= sumRadii) {
@@ -1068,6 +1072,7 @@ function EclipseDisc({ result }: { result: EclipseResult }) {
 
 // SOLAR_ECLIPSE_SHADOW_CONES_V1
 // SOLAR_SHADOW_GROUND_PROJECTIONS_AND_STYLE_V1
+// REAL_SUN_MOON_TEXTURES_AND_ECLIPSE_OPTICS_V1
 // OVERHEAD_CAMERA_PAN_ZOOM_V1
 // OVERHEAD_CLICK_TERRAIN_FIX_V1
 export default function App() {
@@ -1123,6 +1128,7 @@ export default function App() {
   const celestialFrameTargetsEcefRef = useRef<Record<string, Cartesian3>>({});
   // SOLAR_ECLIPSE_SHADOW_CONES_V1
   const solarEclipseShadowRef = useRef<SolarEclipseShadowCones | null>(null);
+  const eclipseOpticalEffectsRef = useRef<EclipseOpticalEffects | null>(null);
   // SOLAR_SHADOW_DISTINCT_UMBRA_PENUMBRA_ANTUMBRA_V1
   const showUmbraConeRef = useRef(false);
   const showPenumbraConeRef = useRef(false);
@@ -2490,6 +2496,19 @@ export default function App() {
         shouldAnimate: false,
       });
       viewerRef.current = viewer;
+      // CESIUM_OPTIONAL_SUN_MOON_GUARD_V1
+      // These built-in renderers are optional in Cesium's Scene type.
+      // Guard them explicitly so strict TypeScript builds remain valid.
+      const cesiumBuiltinSun = viewer.scene.sun;
+      if (cesiumBuiltinSun) {
+        cesiumBuiltinSun.show = false;
+        cesiumBuiltinSun.glowFactor = 0.0;
+      }
+      const cesiumBuiltinMoon = viewer.scene.moon;
+      if (cesiumBuiltinMoon) {
+        cesiumBuiltinMoon.show = false;
+      }
+      eclipseOpticalEffectsRef.current = new EclipseOpticalEffects(viewer);
       // SOLAR_ECLIPSE_SHADOW_CONES_V1 · physical ECEF cone renderer.
       solarEclipseShadowRef.current = new SolarEclipseShadowCones(viewer);
       solarEclipseShadowRef.current.setVisibility(showUmbraConeRef.current, showPenumbraConeRef.current, showAntumbraConeRef.current);
@@ -3907,9 +3926,16 @@ export default function App() {
           if (!Number.isFinite(cameraDistance) || cameraDistance <= 1) continue;
           Cartesian3.divideByScalar(cameraToBody, cameraDistance, cameraToBody);
 
+          // Keep the Sun proxy slightly behind the Moon proxy. The tiny
+          // depth offset restores real foreground/background occlusion during
+          // eclipses; the radius is scaled by the same distance, so angular size
+          // remains exactly physical.
+          const bodyVisualDistance = bodyName === 'Sun'
+            ? visualDistance + SOLAR_PROXY_DEPTH_OFFSET_M
+            : visualDistance;
           const proxyPosition = Cartesian3.add(
             cameraWorldPosition,
-            Cartesian3.multiplyByScalar(cameraToBody, visualDistance, new Cartesian3()),
+            Cartesian3.multiplyByScalar(cameraToBody, bodyVisualDistance, new Cartesian3()),
             new Cartesian3(),
           );
           const positionBuffer = celestialRenderPositionsRef.current[bodyName] ??
@@ -3920,13 +3946,36 @@ export default function App() {
           if (bodyData) {
             const physicalRadiusM = bodyData.physical_radius_km * 1000;
             const angularRadius = Math.asin(clamp(physicalRadiusM / cameraDistance, 0, 0.999999999));
-            const visualRadiusM = Math.max(0.01, Math.tan(angularRadius) * visualDistance);
+            const visualRadiusM = Math.max(0.01, Math.tan(angularRadius) * bodyVisualDistance);
             const radiiBuffer = celestialRenderRadiiRef.current[bodyName] ??
               (celestialRenderRadiiRef.current[bodyName] = new Cartesian3());
             radiiBuffer.x = visualRadiusM;
             radiiBuffer.y = visualRadiusM;
             radiiBuffer.z = visualRadiusM;
           }
+        }
+
+        // Update the eclipse optical details from the same frame's physical
+        // DE440 targets and actual observer position. The effects are placed
+        // on the camera proxy sphere, while coverage is computed at the observer.
+        const liveObserver = droneStateRef.current;
+        if (targets.Sun && targets.Moon && liveObserver) {
+          const observerEcef = Cartesian3.fromDegrees(
+            liveObserver.longitude, liveObserver.latitude, liveObserver.altitude,
+            Ellipsoid.WGS84, new Cartesian3(),
+          );
+          eclipseOpticalEffectsRef.current?.update({
+            cameraPositionEcef: cameraWorldPosition,
+            observerPositionEcef: observerEcef,
+            sunEcef: targets.Sun,
+            moonEcef: targets.Moon,
+            sunRadiusKm: celestialPositionsRef.current.Sun?.physical_radius_km ?? 695_700,
+            moonRadiusKm: celestialPositionsRef.current.Moon?.physical_radius_km ?? 1_737.4,
+            visualDistanceM: visualDistance,
+            enabled: cameraModeRef.current !== 'overhead',
+          });
+        } else {
+          eclipseOpticalEffectsRef.current?.hide();
         }
 
         // Saturn's ring billboard shares exactly the same per-frame proxy centre as Saturn.
@@ -4133,6 +4182,8 @@ export default function App() {
       if (clickHandler && !clickHandler.isDestroyed()) clickHandler.destroy();
       if (viewer && onClockTick) viewer.clock.onTick.removeEventListener(onClockTick);
       if (viewer && onSceneRenderError) viewer.scene.renderError.removeEventListener(onSceneRenderError);
+      eclipseOpticalEffectsRef.current?.destroy();
+      eclipseOpticalEffectsRef.current = null;
       solarEclipseShadowRef.current?.destroy();
       solarEclipseShadowRef.current = null;
       skyGridOverlayRef.current?.destroy();
