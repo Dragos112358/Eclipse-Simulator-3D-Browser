@@ -38,31 +38,6 @@ function canvasToDataUrl(canvas: HTMLCanvasElement): string {
   return canvas.toDataURL('image/png');
 }
 
-// SOLAR_RADIANCE_HALO_V1
-// Independent screen-space aureole. It is not part of the solar photosphere
-// and therefore cannot change the measured solar limb or the lunar mask.
-function createSolarRadianceCanvas(): HTMLCanvasElement {
-  const size = DISC_SIZE * 2;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Could not create the solar-radiance canvas.');
-  const c = size * 0.5;
-  const r = DISC_SIZE * 0.5;
-  const gradient = ctx.createRadialGradient(c, c, r * 0.82, c, c, r * 1.94);
-  // Extremely bright inner aureole, fading smoothly to transparent.
-  gradient.addColorStop(0.00, 'rgba(255,255,255,1.00)');
-  gradient.addColorStop(0.13, 'rgba(255,255,255,0.92)');
-  gradient.addColorStop(0.31, 'rgba(255,255,248,0.62)');
-  gradient.addColorStop(0.56, 'rgba(255,246,225,0.28)');
-  gradient.addColorStop(0.78, 'rgba(255,235,200,0.10)');
-  gradient.addColorStop(1.00, 'rgba(255,220,170,0.00)');
-  ctx.fillStyle = gradient;
-  ctx.fillRect(0, 0, size, size);
-  return canvas;
-}
-
 function createSunBallCanvas(): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = DISC_SIZE;
@@ -77,6 +52,26 @@ function createSunBallCanvas(): HTMLCanvasElement {
   // boundary is the exact apparent solar limb; billboard size comes from DE440.
   context.clearRect(0, 0, DISC_SIZE, DISC_SIZE);
   context.fillStyle = '#FFFFFF';
+  context.beginPath();
+  context.arc(centre, centre, radius, 0, TWO_PI);
+  context.fill();
+  // A restrained neutral limb defines the photosphere without making it glow.
+  context.strokeStyle = 'rgba(125, 137, 158, 0.48)';
+  context.lineWidth = 1.8;
+  context.stroke();
+  return canvas;
+}
+
+function createBlackMoonCanvas(): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = DISC_SIZE;
+  canvas.height = DISC_SIZE;
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('Could not create the black lunar-silhouette canvas.');
+  const centre = DISC_SIZE * 0.5;
+  const radius = centre - 1;
+  context.clearRect(0, 0, DISC_SIZE, DISC_SIZE);
+  context.fillStyle = '#010205';
   context.beginPath();
   context.arc(centre, centre, radius, 0, TWO_PI);
   context.fill();
@@ -204,12 +199,21 @@ function projectLitMoonDisc(
       const nx = (px - centre) * invRadius;
       if (nx * nx + ny * ny > 1) continue;
       const nz = Math.sqrt(Math.max(0, 1 - nx * nx - ny * ny));
-      const diffuse = Math.max(0, nx * lx + ny * ly + nz * lz);
-      const illumination = 0.055 + 0.945 * Math.pow(diffuse, 0.82);
+      // LUNAR_PHASE_ALPHA_AND_SCREEN_COORDS_V2
+      // The unlit hemisphere is transparent in normal sky view, not painted black.
+      const diffuse = nx * lx + ny * ly + nz * lz;
       const index = (py * DISC_SIZE + px) * 4;
+      const terminatorAlpha = clamp((diffuse + 0.008) / 0.016, 0, 1);
+      if (terminatorAlpha <= 0) {
+        pixels[index + 3] = 0;
+        continue;
+      }
+      const litDiffuse = Math.max(0, diffuse);
+      const illumination = 0.055 + 0.945 * Math.pow(litDiffuse, 0.82);
       pixels[index] = Math.round(pixels[index] * illumination);
       pixels[index + 1] = Math.round(pixels[index + 1] * illumination);
       pixels[index + 2] = Math.round(pixels[index + 2] * illumination);
+      pixels[index + 3] = Math.round(pixels[index + 3] * terminatorAlpha);
     }
   }
   context.putImageData(image, 0, 0);
@@ -270,73 +274,29 @@ function projectDirectionToScreen(direction: Cartesian3, camera: Camera, focalPi
   };
 }
 
-/**
- * Draw only the lunar silhouette that intersects the photosphere, clipped to
- * the solar limb. One composite image guarantees the mask and bright solar disc
- * share exactly the same screen-space projection.
- */
-function drawSolarWithLunarSilhouette(
-  context: CanvasRenderingContext2D,
-  sunCanvas: HTMLCanvasElement,
-  deltaMoonXpx: number,
-  deltaMoonYpx: number,
-  sunRadiusPixels: number,
-  moonRadiusPixels: number,
-): void {
-  const centre = DISC_SIZE * 0.5;
-  const sunCanvasRadius = centre - 1;
-  const pixelsToCanvas = sunCanvasRadius / Math.max(1e-6, sunRadiusPixels);
-  context.clearRect(0, 0, DISC_SIZE, DISC_SIZE);
-  context.drawImage(sunCanvas, 0, 0);
-  context.save();
-  context.beginPath();
-  context.arc(centre, centre, sunCanvasRadius, 0, TWO_PI);
-  context.clip();
-  context.beginPath();
-  context.arc(
-    centre + deltaMoonXpx * pixelsToCanvas,
-    centre - deltaMoonYpx * pixelsToCanvas,
-    moonRadiusPixels * pixelsToCanvas,
-    0,
-    TWO_PI,
-  );
-  context.fillStyle = '#010205';
-  context.fill();
-  context.restore();
-}
-
 export class CelestialDiscRenderer {
   private readonly viewer: Viewer;
   private readonly collection: BillboardCollection;
   private readonly sunDisc: DiscBillboard;
-  private readonly sunRadiance: DiscBillboard;
-  private readonly solarRadianceCanvas = createSolarRadianceCanvas();
-  private readonly solarRadianceImageUrl = canvasToDataUrl(this.solarRadianceCanvas);
   private readonly moonDisc: DiscBillboard;
   private readonly sunCanvas = createSunBallCanvas();
   private readonly sunImageUrl = canvasToDataUrl(this.sunCanvas);
   private moonBaseCanvas = createFallbackMoonCanvas();
   private moonCanvas = this.moonBaseCanvas;
   private moonImageUrl = canvasToDataUrl(this.moonCanvas);
-  private readonly solarCompositeCanvas: HTMLCanvasElement;
-  private readonly solarCompositeContext: CanvasRenderingContext2D;
-  private solarCompositeImageUrl = this.sunImageUrl;
+  private readonly blackMoonCanvas = createBlackMoonCanvas();
+  private readonly blackMoonImageUrl = canvasToDataUrl(this.blackMoonCanvas);
+  // Live screen-space layer; no per-frame dataURL decoding.
+  private eclipseMoonOverlayCanvas: HTMLCanvasElement | null = null;
+  private eclipseMoonOverlayContext: CanvasRenderingContext2D | null = null;
+  private eclipseMoonOverlayParent: HTMLElement | null = null;
   private moonImage: HTMLImageElement | null = null;
-  private lastSolarCompositeKey = '';
   private lastMoonPhaseKey = '';
   private lastMoonPhaseUpdateAt = 0;
-  private lastSolarCompositeUpdateAt = 0;
   private destroyed = false;
 
   constructor(viewer: Viewer) {
     this.viewer = viewer;
-
-    this.solarCompositeCanvas = document.createElement('canvas');
-    this.solarCompositeCanvas.width = DISC_SIZE;
-    this.solarCompositeCanvas.height = DISC_SIZE;
-    const context = this.solarCompositeCanvas.getContext('2d');
-    if (!context) throw new Error('Could not create the Sun/Moon composite canvas.');
-    this.solarCompositeContext = context;
 
     this.collection = viewer.scene.primitives.add(new BillboardCollection());
     this.sunDisc = this.collection.add({
@@ -348,19 +308,6 @@ export class CelestialDiscRenderer {
       horizontalOrigin: HorizontalOrigin.CENTER,
       verticalOrigin: VerticalOrigin.CENTER,
       show: false,
-    });
-    // Independent halo: add it before the opaque Sun/Moon discs, so the
-    // exact white photosphere and the black lunar silhouette stay in front.
-    this.sunRadiance = this.collection.add({
-      image: this.solarRadianceImageUrl,
-      position: Cartesian3.ZERO,
-      width: 1,
-      height: 1,
-      sizeInMeters: false,
-      horizontalOrigin: HorizontalOrigin.CENTER,
-      verticalOrigin: VerticalOrigin.CENTER,
-      show: false,
-      disableDepthTestDistance: Number.POSITIVE_INFINITY,
     });
     this.moonDisc = this.collection.add({
       image: this.moonImageUrl,
@@ -383,7 +330,9 @@ export class CelestialDiscRenderer {
       this.moonBaseCanvas = projectEquirectangularToDisc(image);
       this.moonCanvas = this.moonBaseCanvas;
       this.moonImageUrl = canvasToDataUrl(this.moonCanvas);
-      this.moonDisc.image = this.moonImageUrl;
+      if (this.moonDisc.image !== this.blackMoonImageUrl) {
+        this.moonDisc.image = this.moonImageUrl;
+      }
       this.viewer.scene.requestRender();
     } catch (error) {
       console.warn('[Celestial discs] Lunar texture unavailable; using a clean procedural Moon.', error);
@@ -391,6 +340,8 @@ export class CelestialDiscRenderer {
   }
 
   // PURE_WHITE_SOLAR_DISC_WITHOUT_ADAPTIVE_EXPOSURE_V4
+  // STABLE_SOLAR_LUNAR_BILLBOARDS_V2
+  // TEXTURED_ECLIPSE_MOON_V1
   update(frame: CelestialDiscFrame): void {
     if (this.destroyed || this.viewer.isDestroyed()) return;
     if (!(frame.visualDistanceM > 0) ||
@@ -453,11 +404,6 @@ export class CelestialDiscRenderer {
     );
     this.sunDisc.width = sunPixels;
     this.sunDisc.height = sunPixels;
-    // About 3.85x solar diameter: dramatic bloom without enlarging the Sun.
-    this.sunRadiance.position = this.sunDisc.position;
-    this.sunRadiance.width = sunPixels * 3.85;
-    this.sunRadiance.height = sunPixels * 3.85;
-    this.sunRadiance.show = true;
     this.moonDisc.width = moonPixels;
     this.moonDisc.height = moonPixels;
 
@@ -466,8 +412,7 @@ export class CelestialDiscRenderer {
     const moonScreen = projectDirectionToScreen(cameraToMoon, frame.camera, focalPixels);
     if (!sunScreen) {
       this.sunDisc.show = false;
-      this.sunRadiance.show = false;
-      this.moonDisc.show = false;
+        this.moonDisc.show = false;
       return;
     }
 
@@ -478,38 +423,15 @@ export class CelestialDiscRenderer {
       Math.abs(sunScreen.y) <= viewportHeight * 0.5 + sunRadiusPixels;
 
     this.sunDisc.show = true;
-    if (eclipsing && moonScreen) {
-      // Never show a separately lit Moon over an eclipse. Composite a fully
-      // opaque black lunar circle into the white solar disc and clip it to the
-      // exact solar limb. Force the first composite immediately on entry.
-      this.moonDisc.show = false;
-      const deltaX = moonScreen.x - sunScreen.x;
-      const deltaY = moonScreen.y - sunScreen.y;
-      const key = [deltaX, deltaY, moonRadiusPixels, sunRadiusPixels]
-        .map((value) => Math.round(value * 8) / 8).join(':');
-      const now = performance.now();
-      const enteringEclipse = this.lastSolarCompositeKey.length === 0 || this.sunDisc.image === this.sunImageUrl;
-      if (key !== this.lastSolarCompositeKey &&
-          (enteringEclipse || now - this.lastSolarCompositeUpdateAt >= 1000 / 30)) {
-        drawSolarWithLunarSilhouette(
-          this.solarCompositeContext,
-          this.sunCanvas,
-          deltaX,
-          deltaY,
-          sunRadiusPixels,
-          moonRadiusPixels,
-        );
-        this.solarCompositeImageUrl = canvasToDataUrl(this.solarCompositeCanvas);
-        this.sunDisc.image = this.solarCompositeImageUrl;
-        this.lastSolarCompositeKey = key;
-        this.lastSolarCompositeUpdateAt = now;
-      } else if (this.sunDisc.image !== this.solarCompositeImageUrl) {
-        this.sunDisc.image = this.solarCompositeImageUrl;
-      }
-    } else {
-      this.moonDisc.show = Boolean(moonScreen);
+    if (eclipsing && moonScreen && sunScreen) {
+      // The Moon texture is drawn in screen space; only its solar overlap is black.
       if (this.sunDisc.image !== this.sunImageUrl) this.sunDisc.image = this.sunImageUrl;
-      this.lastSolarCompositeKey = '';
+      this.moonDisc.show = false;
+      this.drawTexturedEclipseMoon(sunScreen, moonScreen, sunPixels, moonPixels);
+    } else {
+      this.clearTexturedEclipseMoon();
+      if (this.moonDisc.image !== this.moonImageUrl) this.moonDisc.image = this.moonImageUrl;
+      this.moonDisc.show = Boolean(moonScreen);
     }
 
     // The Moon's photographic phase is only used outside a solar eclipse.
@@ -522,9 +444,9 @@ export class CelestialDiscRenderer {
         Cartesian3.dot(moonToSun, camera.rightWC),
         Cartesian3.dot(moonToSun, camera.upWC),
         Cartesian3.dot(moonToSun, Cartesian3.negate(camera.directionWC, new Cartesian3())),
-      ].map((value) => Math.round(value * 100)).join(':');
+      ].map((value) => Math.round(value * 40)).join(':');
       const now = performance.now();
-      if (phaseKey !== this.lastMoonPhaseKey && now - this.lastMoonPhaseUpdateAt >= 140) {
+      if (phaseKey !== this.lastMoonPhaseKey && now - this.lastMoonPhaseUpdateAt >= 500) {
         this.lastMoonPhaseKey = phaseKey;
         this.lastMoonPhaseUpdateAt = now;
         this.moonCanvas = projectLitMoonDisc(this.moonBaseCanvas, camera, moonToSun);
@@ -536,10 +458,154 @@ export class CelestialDiscRenderer {
     this.viewer.scene.requestRender();
   }
 
+  // Draw the existing, phase-lit lunar texture above the solar photosphere.
+  // The lunar area that overlaps the Sun is then masked to a true black silhouette.
+  // The remaining part of the Moon (outside the Sun) keeps the real texture/crescent.
+  private drawTexturedEclipseMoon(
+    sunScreen: { x: number; y: number },
+    moonScreen: { x: number; y: number },
+    sunDiameter: number,
+    moonDiameter: number,
+  ): void {
+    const sceneCanvas = this.viewer.scene.canvas;
+    const parent = sceneCanvas.parentElement;
+    if (
+      !parent ||
+      !this.moonCanvas ||
+      this.moonCanvas.width <= 0 ||
+      this.moonCanvas.height <= 0 ||
+      !Number.isFinite(sunDiameter) ||
+      !Number.isFinite(moonDiameter) ||
+      sunDiameter <= 0 ||
+      moonDiameter <= 0
+    ) {
+      this.clearTexturedEclipseMoon();
+      if (this.moonDisc.image !== this.blackMoonImageUrl) this.moonDisc.image = this.blackMoonImageUrl;
+      this.moonDisc.show = true;
+      return;
+    }
+
+    if (!this.eclipseMoonOverlayCanvas) {
+      this.eclipseMoonOverlayCanvas = document.createElement('canvas');
+      this.eclipseMoonOverlayCanvas.setAttribute('aria-hidden', 'true');
+      this.eclipseMoonOverlayCanvas.style.position = 'absolute';
+      this.eclipseMoonOverlayCanvas.style.pointerEvents = 'none';
+      this.eclipseMoonOverlayCanvas.style.zIndex = '3';
+      this.eclipseMoonOverlayCanvas.style.display = 'none';
+      this.eclipseMoonOverlayContext = this.eclipseMoonOverlayCanvas.getContext('2d');
+    }
+
+    const overlay = this.eclipseMoonOverlayCanvas;
+    const context = this.eclipseMoonOverlayContext;
+    if (!context) {
+      this.clearTexturedEclipseMoon();
+      if (this.moonDisc.image !== this.blackMoonImageUrl) this.moonDisc.image = this.blackMoonImageUrl;
+      this.moonDisc.show = true;
+      return;
+    }
+
+    // Keep the overlay in the same CSS-pixel coordinate system as the renderer's
+    // projected screen points; use DPR only for backing-store sharpness.
+    if (this.eclipseMoonOverlayParent !== parent) {
+      if (this.eclipseMoonOverlayCanvas.parentElement) {
+        this.eclipseMoonOverlayCanvas.parentElement.removeChild(this.eclipseMoonOverlayCanvas);
+      }
+      if (window.getComputedStyle(parent).position === 'static') parent.style.position = 'relative';
+      parent.appendChild(overlay);
+      this.eclipseMoonOverlayParent = parent;
+    }
+
+    const canvasRect = sceneCanvas.getBoundingClientRect();
+    const parentRect = parent.getBoundingClientRect();
+    const cssWidth = sceneCanvas.clientWidth || sceneCanvas.width;
+    const cssHeight = sceneCanvas.clientHeight || sceneCanvas.height;
+    if (cssWidth <= 0 || cssHeight <= 0) {
+      this.clearTexturedEclipseMoon();
+      if (this.moonDisc.image !== this.blackMoonImageUrl) this.moonDisc.image = this.blackMoonImageUrl;
+      this.moonDisc.show = true;
+      return;
+    }
+
+    const pixelRatio = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+    const backingWidth = Math.max(1, Math.round(cssWidth * pixelRatio));
+    const backingHeight = Math.max(1, Math.round(cssHeight * pixelRatio));
+    if (overlay.width !== backingWidth || overlay.height !== backingHeight) {
+      overlay.width = backingWidth;
+      overlay.height = backingHeight;
+    }
+    overlay.style.left = `${canvasRect.left - parentRect.left}px`;
+    overlay.style.top = `${canvasRect.top - parentRect.top}px`;
+    overlay.style.width = `${cssWidth}px`;
+    overlay.style.height = `${cssHeight}px`;
+    overlay.style.display = 'block';
+
+    context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+    context.clearRect(0, 0, cssWidth, cssHeight);
+    context.imageSmoothingEnabled = true;
+    context.imageSmoothingQuality = 'high';
+
+    // projectDirectionToScreen returns centre-relative drawing-buffer pixels,
+    // with +Y upwards. Convert to canvas-local CSS pixels (+Y downwards).
+    // This is essential on HiDPI/Windows display scaling and while zooming.
+    const bufferWidth = Math.max(1, this.viewer.scene.drawingBufferWidth);
+    const bufferHeight = Math.max(1, this.viewer.scene.drawingBufferHeight);
+    const scaleX = cssWidth / bufferWidth;
+    const scaleY = cssHeight / bufferHeight;
+
+    const sunCenterX = cssWidth * 0.5 + sunScreen.x * scaleX;
+    const sunCenterY = cssHeight * 0.5 - sunScreen.y * scaleY;
+    const moonCenterX = cssWidth * 0.5 + moonScreen.x * scaleX;
+    const moonCenterY = cssHeight * 0.5 - moonScreen.y * scaleY;
+
+    const sunRadiusX = sunDiameter * scaleX * 0.5;
+    const sunRadiusY = sunDiameter * scaleY * 0.5;
+    const moonRadiusX = moonDiameter * scaleX * 0.5;
+    const moonRadiusY = moonDiameter * scaleY * 0.5;
+
+    // First pass: draw the actual lunar texture. Its unlit hemisphere is
+    // transparent, so the blue daytime sky remains visible through it.
+    context.drawImage(
+      this.moonCanvas,
+      moonCenterX - moonRadiusX,
+      moonCenterY - moonRadiusY,
+      moonRadiusX * 2,
+      moonRadiusY * 2,
+    );
+
+    // Second pass: paint a complete black lunar silhouette only inside the
+    // part of the Moon that overlaps the solar photosphere. This pass is
+    // independent of lunar phase, so even a 1-5% crescent cannot punch holes
+    // into the black silhouette covering the Sun.
+    context.save();
+    context.beginPath();
+    context.ellipse(sunCenterX, sunCenterY, sunRadiusX, sunRadiusY, 0, 0, Math.PI * 2);
+    context.clip();
+    context.beginPath();
+    context.ellipse(moonCenterX, moonCenterY, moonRadiusX, moonRadiusY, 0, 0, Math.PI * 2);
+    context.fillStyle = '#010205';
+    context.fill();
+    context.restore();
+  }
+
+  private clearTexturedEclipseMoon(): void {
+    if (this.eclipseMoonOverlayContext && this.eclipseMoonOverlayCanvas) {
+      this.eclipseMoonOverlayContext.setTransform(1, 0, 0, 1, 0, 0);
+      this.eclipseMoonOverlayContext.clearRect(
+        0,
+        0,
+        this.eclipseMoonOverlayCanvas.width,
+        this.eclipseMoonOverlayCanvas.height,
+      );
+    }
+    if (this.eclipseMoonOverlayCanvas) {
+      this.eclipseMoonOverlayCanvas.style.display = 'none';
+    }
+  }
+
   hide(): void {
+    this.clearTexturedEclipseMoon();
     if (this.destroyed) return;
     this.sunDisc.show = false;
-    this.sunRadiance.show = false;
     this.moonDisc.show = false;
     this.viewer.scene.requestRender();
   }
