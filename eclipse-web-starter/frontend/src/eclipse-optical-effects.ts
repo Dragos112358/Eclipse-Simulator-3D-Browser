@@ -32,8 +32,8 @@ const DIAMOND_START_COVERAGE = 0.997;   // 99.7%, matching the supplied Unreal l
 const BEADS_START_COVERAGE = 0.99925;   // 99.925%, matching the supplied Unreal logic.
 const OPTICAL_EFFECTS_END_COVERAGE = 0.99999;
 // The outer coronal streamers extend to 1.85 apparent solar radii.
-const CORONA_TEXTURE_URL = '/textures/eclipse-corona-reference-v5.png';
-const CORONA_TEXTURE_OUTER_RADIUS_IN_MOON_RADII = 1.30; // 15% of lunar diameter beyond each limb.
+const CORONA_TEXTURE_URL = "/textures/eclipse-corona-unreal-mask-v3.png"; // CORONA_CAMERA_VISIBILITY_AND_LUMINANCE_MASK_V3_1
+const CORONA_BILLBOARD_RADIUS_IN_MOON_RADII = 2.50; // bright corona edge maps to ~1.30 lunar radii; faint streamers fade beyond.
 
 
 // A depth-masked dusk gradient sampled from the user's eclipse reference.
@@ -243,6 +243,35 @@ function focalLengthPixels(camera: Camera, viewer: Viewer): number {
 }
 
 /**
+ * True only when the angular disc is in front of the active Cesium camera and
+ * at least part of it intersects the actual drawing buffer. This prevents a
+ * camera-facing corona billboard from appearing as a floating black hole while
+ * the user is looking down at the terrain or away from the Sun.
+ */
+function angularDiscIntersectsViewport(
+  direction: Cartesian3,
+  angularRadius: number,
+  camera: Camera,
+  viewer: Viewer,
+): boolean {
+  const forward = Cartesian3.normalize(Cartesian3.clone(camera.directionWC), new Cartesian3());
+  const depth = Cartesian3.dot(direction, forward);
+  if (!(depth > 1e-8)) return false;
+
+  const right = Cartesian3.normalize(Cartesian3.clone(camera.rightWC), new Cartesian3());
+  const up = Cartesian3.normalize(Cartesian3.clone(camera.upWC), new Cartesian3());
+  const focal = focalLengthPixels(camera, viewer);
+  const width = Math.max(1, viewer.scene.drawingBufferWidth);
+  const height = Math.max(1, viewer.scene.drawingBufferHeight);
+  const centreX = width * 0.5 + focal * Cartesian3.dot(direction, right) / depth;
+  const centreY = height * 0.5 - focal * Cartesian3.dot(direction, up) / depth;
+  const radiusPixels = focal * Math.tan(Math.max(0, angularRadius));
+
+  return centreX + radiusPixels >= 0 && centreX - radiusPixels <= width &&
+    centreY + radiusPixels >= 0 && centreY - radiusPixels <= height;
+}
+
+/**
  * Adds screen-faithful, metre-sized optical details to the same DE440 camera
  * proxies as the Sun and Moon. It never changes physical ephemeris positions.
  */
@@ -448,6 +477,16 @@ export class EclipseOpticalEffects {
     // This is essential: the outgoing fade must continue after optical effects hide.
     this.updateTotalitySkyAmbience(coverage);
 
+    // CORONA_CAMERA_VISIBILITY_AND_LUMINANCE_MASK_V3_1: do not render eclipse billboards when the camera does not see the Sun/Moon.
+    const activeCamera = this.viewer.scene.camera;
+    const sunVisible = angularDiscIntersectsViewport(cameraToSun, sunAngularRadius, activeCamera, this.viewer);
+    const moonVisible = angularDiscIntersectsViewport(cameraToMoon, moonAngularRadius, activeCamera, this.viewer);
+    if (!sunVisible || !moonVisible) {
+      this.hideOpticalBillboards();
+      this.viewer.scene.requestRender();
+      return;
+    }
+
     if (coverage < DIAMOND_START_COVERAGE || !totalityCapable) {
       this.hideOpticalBillboards();
       this.viewer.scene.requestRender();
@@ -475,11 +514,11 @@ export class EclipseOpticalEffects {
       this.corona.position = pointOnProxySphere(input.cameraPositionEcef, cameraToMoon, coronaDepth);
       this.corona.width = Math.max(
         1,
-        2 * moonProxyRadius * CORONA_TEXTURE_OUTER_RADIUS_IN_MOON_RADII,
+        2 * moonProxyRadius * CORONA_BILLBOARD_RADIUS_IN_MOON_RADII,
       );
       this.corona.height = this.corona.width;
       // The reference texture already contains its photographed luminance/alpha.
-      this.corona.color = new Color(1, 1, 1, 0.84 * coronaTotalAlpha);
+      this.corona.color = new Color(1, 1, 1, coronaTotalAlpha); // alpha is baked into the clean RGBA PNG.
     } else {
       this.corona.show = false;
     }
