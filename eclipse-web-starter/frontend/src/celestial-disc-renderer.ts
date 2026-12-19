@@ -15,6 +15,11 @@ const SOLAR_PROXY_DEPTH_OFFSET_M = 250_000;
 const PI = Math.PI;
 const TWO_PI = PI * 2;
 
+// ECLIPSE_NEW_MOON_PHASE_RENDERING_V4
+// Mean apparent relative Sun-Moon motion is about 0.5 deg/hour.
+// 1.55 deg is an approximate +/-3 hour window around new Moon.
+const ECLIPSE_NEW_MOON_WINDOW_RAD = 1.55 * PI / 180;
+
 export type CelestialDiscFrame = {
   camera: Camera;
   cameraPositionEcef: Cartesian3;
@@ -384,6 +389,9 @@ export class CelestialDiscRenderer {
     // The Moon is a foreground silhouette only when it is actually closer to
     // the camera and its apparent disc intersects the apparent solar disc.
     const eclipsing = cameraMoonDistance < cameraSunDistance && coverage > 1e-10;
+    // At a solar eclipse the Moon is at new phase. Suppress the tiny
+    // phase crescent for an approximately +/-3 hour conjunction window.
+    const nearNewMoonEclipseWindow = separation <= ECLIPSE_NEW_MOON_WINDOW_RAD;
     const sunAngularDiameterDeg = sunAngularRadius * 360 / PI;
     const moonAngularDiameterDeg = moonAngularRadius * 360 / PI;
 
@@ -427,16 +435,21 @@ export class CelestialDiscRenderer {
       // The Moon texture is drawn in screen space; only its solar overlap is black.
       if (this.sunDisc.image !== this.sunImageUrl) this.sunDisc.image = this.sunImageUrl;
       this.moonDisc.show = false;
-      this.drawTexturedEclipseMoon(sunScreen, moonScreen, sunPixels, moonPixels);
+      this.drawBlackEclipseOverlap(sunScreen, moonScreen, sunPixels, moonPixels);
     } else {
       this.clearTexturedEclipseMoon();
-      if (this.moonDisc.image !== this.moonImageUrl) this.moonDisc.image = this.moonImageUrl;
-      this.moonDisc.show = Boolean(moonScreen);
+      if (nearNewMoonEclipseWindow) {
+        // Near new Moon, do not show a detached artificial crescent.
+        this.moonDisc.show = false;
+      } else {
+        if (this.moonDisc.image !== this.moonImageUrl) this.moonDisc.image = this.moonImageUrl;
+        this.moonDisc.show = Boolean(moonScreen);
+      }
     }
 
     // The Moon's photographic phase is only used outside a solar eclipse.
     // During any overlap, the Moon remains an opaque black silhouette.
-    if (!eclipsing && moonScreen && this.moonImage) {
+    if (!eclipsing && !nearNewMoonEclipseWindow && moonScreen && this.moonImage) {
       const moonToSun = Cartesian3.subtract(frame.sunEcef, frame.moonEcef, new Cartesian3());
       Cartesian3.normalize(moonToSun, moonToSun);
       const camera = frame.camera;
@@ -458,10 +471,10 @@ export class CelestialDiscRenderer {
     this.viewer.scene.requestRender();
   }
 
-  // Draw the existing, phase-lit lunar texture above the solar photosphere.
-  // The lunar area that overlaps the Sun is then masked to a true black silhouette.
+  // Draw only the full black lunar silhouette clipped to the solar photosphere.
+  // The phase-lit crescent is suppressed around new Moon, outside this overlap.
   // The remaining part of the Moon (outside the Sun) keeps the real texture/crescent.
-  private drawTexturedEclipseMoon(
+  private drawBlackEclipseOverlap(
     sunScreen: { x: number; y: number },
     moonScreen: { x: number; y: number },
     sunDiameter: number,
@@ -562,16 +575,8 @@ export class CelestialDiscRenderer {
     const moonRadiusX = moonDiameter * scaleX * 0.5;
     const moonRadiusY = moonDiameter * scaleY * 0.5;
 
-    // First pass: draw the actual lunar texture. Its unlit hemisphere is
-    // transparent, so the blue daytime sky remains visible through it.
-    context.drawImage(
-      this.moonCanvas,
-      moonCenterX - moonRadiusX,
-      moonCenterY - moonRadiusY,
-      moonRadiusX * 2,
-      moonRadiusY * 2,
-    );
-
+    // During the near-new-Moon window, do not draw the phase-lit texture
+    // outside the solar disc. The only visible Moon is the black overlap.
     // Second pass: paint a complete black lunar silhouette only inside the
     // part of the Moon that overlaps the solar photosphere. This pass is
     // independent of lunar phase, so even a 1-5% crescent cannot punch holes
