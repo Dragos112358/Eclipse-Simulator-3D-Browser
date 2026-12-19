@@ -1,15 +1,21 @@
 import {
   BillboardCollection,
+  Cartesian2,
   Cartesian3,
   Color,
   HorizontalOrigin,
+  PostProcessStage,
   VerticalOrigin,
+  type Camera,
   type Viewer,
 } from 'cesium';
 
 /**
  * REAL_SUN_MOON_TEXTURES_AND_ECLIPSE_OPTICS_V1
  * REALISTIC_SUN_BRIGHT_BALL_BLACK_MOON_V4
+ * TOTALITY_OPTICS_REFINED_V2
+ * TOTALITY_SKY_CONTRAST_V3
+ * TOTALITY_CORONA_REFERENCE_PHOTO_V4
  * Camera-proxy depth keeps the physical Sun behind the Moon during an eclipse.
  * The proxy's radius is scaled by the same factor, so its angular diameter is
  * unchanged. This is only a rendering offset; DE440 positions remain physical.
@@ -26,8 +32,73 @@ const DIAMOND_START_COVERAGE = 0.997;   // 99.7%, matching the supplied Unreal l
 const BEADS_START_COVERAGE = 0.99925;   // 99.925%, matching the supplied Unreal logic.
 const OPTICAL_EFFECTS_END_COVERAGE = 0.99999;
 // The outer coronal streamers extend to 1.85 apparent solar radii.
-const CORONA_OUTER_RADIUS_IN_SOLAR_RADII = 1.85;
-const CORONA_STREAMER_OUTER_RADIUS_FRACTION = 0.65;
+const CORONA_TEXTURE_URL = '/textures/eclipse-corona-reference-v5.png';
+const CORONA_TEXTURE_OUTER_RADIUS_IN_MOON_RADII = 1.30; // 15% of lunar diameter beyond each limb.
+
+
+// A depth-masked dusk gradient sampled from the user's eclipse reference.
+// It affects only sky pixels; the lunar silhouette, terrain and bright corona are preserved.
+const TOTALITY_SKY_FRAGMENT_SHADER = `
+uniform sampler2D colorTexture;
+uniform sampler2D depthTexture;
+uniform float eclipseBlend;
+uniform vec2 moonCenter;
+uniform float moonRadius;
+uniform float viewportAspect;
+in vec2 v_textureCoordinates;
+
+void main() {
+    vec4 sourceColor = texture(colorTexture, v_textureCoordinates);
+    float sceneDepth = czm_readDepth(depthTexture, v_textureCoordinates);
+    float skyMask = smoothstep(0.99992, 0.999995, sceneDepth);
+
+    float y = clamp(v_textureCoordinates.y, 0.0, 1.0);
+    vec3 duskColor;
+    if (y < 0.18) {
+        duskColor = mix(
+            vec3(0.258183, 0.057805, 0.027321),
+            vec3(0.168269, 0.045186, 0.025187),
+            smoothstep(0.0, 0.18, y)
+        );
+    } else if (y < 0.40) {
+        duskColor = mix(
+            vec3(0.168269, 0.045186, 0.025187),
+            vec3(0.102242, 0.031896, 0.027321),
+            smoothstep(0.18, 0.40, y)
+        );
+    } else if (y < 0.68) {
+        duskColor = mix(
+            vec3(0.102242, 0.031896, 0.027321),
+            vec3(0.056128, 0.019382, 0.020289),
+            smoothstep(0.40, 0.68, y)
+        );
+    } else {
+        duskColor = mix(
+            vec3(0.056128, 0.019382, 0.020289),
+            vec3(0.015209, 0.008568, 0.013702),
+            smoothstep(0.68, 1.0, y)
+        );
+    }
+
+    // Keep the black Moon disc out of the color grade, even if its proxy depth
+    // is extremely close to the far plane in a very wide Cesium frustum.
+    float moonMask = 0.0;
+    if (moonRadius > 0.000001) {
+        vec2 moonDelta = v_textureCoordinates - moonCenter;
+        moonDelta.x *= viewportAspect;
+        float moonDistance = length(moonDelta);
+        moonMask = 1.0 - smoothstep(moonRadius * 0.985, moonRadius * 1.04, moonDistance);
+    }
+
+    // Preserve bright stars, the corona and the remaining solar optical highlights.
+    float luminance = dot(sourceColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+    float preserveHighlights = smoothstep(0.42, 0.84, luminance);
+    float skyBlend = clamp(eclipseBlend * 0.96, 0.0, 0.96);
+    float amount = skyMask * (1.0 - moonMask) * skyBlend * (1.0 - 0.78 * preserveHighlights);
+
+    out_FragColor = vec4(mix(sourceColor.rgb, duskColor, amount), sourceColor.a);
+}
+`;
 
 type EclipseOpticalUpdate = {
   cameraPositionEcef: Cartesian3;
@@ -57,37 +128,43 @@ function createCanvas(size: number, draw: (ctx: CanvasRenderingContext2D, size: 
 }
 
 function createDiamondCanvas(): HTMLCanvasElement {
-  return createCanvas(192, (ctx, size) => {
+  return createCanvas(256, (ctx, size) => {
     const c = size / 2;
-    const glow = ctx.createRadialGradient(c, c, 0, c, c, c * 0.98);
-    glow.addColorStop(0, 'rgba(255,255,255,1)');
-    glow.addColorStop(0.055, 'rgba(255,255,246,0.98)');
-    glow.addColorStop(0.16, 'rgba(255,238,190,0.74)');
-    glow.addColorStop(0.36, 'rgba(255,218,140,0.2)');
-    glow.addColorStop(1, 'rgba(255,210,120,0)');
+
+    // Compact C2/C3 flash: a sharp white bead with restrained, directional rays.
+    const glow = ctx.createRadialGradient(c, c, 0, c, c, c * 0.62);
+    glow.addColorStop(0, 'rgba(255,255,255,0.94)');
+    glow.addColorStop(0.07, 'rgba(255,255,248,0.72)');
+    glow.addColorStop(0.20, 'rgba(255,239,205,0.22)');
+    glow.addColorStop(0.48, 'rgba(255,224,175,0.055)');
+    glow.addColorStop(1, 'rgba(255,220,160,0)');
     ctx.fillStyle = glow;
     ctx.fillRect(0, 0, size, size);
+
     ctx.save();
     ctx.translate(c, c);
-    ctx.globalCompositeOperation = 'lighter';
-    for (let i = 0; i < 12; i += 1) {
-      const angle = (i / 12) * Math.PI * 2;
-      const longRay = i % 3 === 0;
-      const length = longRay ? c * 0.9 : c * 0.47;
+    // Two principal rays and four shorter secondary rays form a restrained diamond.
+    for (let i = 0; i < 8; i += 1) {
+      const angle = (i / 8) * Math.PI * 2;
+      const principal = i % 2 === 0;
+      const length = principal ? c * 0.82 : c * 0.34;
       ctx.beginPath();
-      ctx.moveTo(0, 0);
+      ctx.moveTo(-Math.cos(angle) * c * 0.045, -Math.sin(angle) * c * 0.045);
       ctx.lineTo(Math.cos(angle) * length, Math.sin(angle) * length);
-      ctx.strokeStyle = longRay ? 'rgba(255,255,245,0.62)' : 'rgba(255,239,205,0.24)';
-      ctx.lineWidth = longRay ? 2.0 : 1.1;
+      ctx.strokeStyle = principal
+        ? 'rgba(255,255,250,0.58)'
+        : 'rgba(255,239,208,0.25)';
+      ctx.lineWidth = principal ? 1.7 : 0.9;
       ctx.stroke();
     }
-    const core = ctx.createRadialGradient(0, 0, 0, 0, 0, c * 0.16);
+
+    const core = ctx.createRadialGradient(0, 0, 0, 0, 0, c * 0.105);
     core.addColorStop(0, 'rgba(255,255,255,1)');
-    core.addColorStop(0.45, 'rgba(255,252,226,0.96)');
-    core.addColorStop(1, 'rgba(255,226,160,0)');
+    core.addColorStop(0.42, 'rgba(255,253,237,0.95)');
+    core.addColorStop(1, 'rgba(255,230,180,0)');
     ctx.fillStyle = core;
     ctx.beginPath();
-    ctx.arc(0, 0, c * 0.16, 0, Math.PI * 2);
+    ctx.arc(0, 0, c * 0.105, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   });
@@ -96,105 +173,20 @@ function createDiamondCanvas(): HTMLCanvasElement {
 function createBeadCanvas(): HTMLCanvasElement {
   return createCanvas(96, (ctx, size) => {
     const c = size / 2;
-    const glow = ctx.createRadialGradient(c, c, 0, c, c, c);
+    const glow = ctx.createRadialGradient(c, c, 0, c, c, c * 0.82);
     glow.addColorStop(0, 'rgba(255,255,255,1)');
-    glow.addColorStop(0.12, 'rgba(255,255,246,0.98)');
-    glow.addColorStop(0.28, 'rgba(255,239,194,0.82)');
-    glow.addColorStop(0.55, 'rgba(255,205,122,0.24)');
-    glow.addColorStop(1, 'rgba(255,190,100,0)');
+    glow.addColorStop(0.095, 'rgba(255,255,250,0.96)');
+    glow.addColorStop(0.22, 'rgba(255,244,212,0.58)');
+    glow.addColorStop(0.42, 'rgba(255,218,158,0.16)');
+    glow.addColorStop(0.72, 'rgba(255,196,125,0.035)');
+    glow.addColorStop(1, 'rgba(255,190,110,0)');
     ctx.fillStyle = glow;
     ctx.fillRect(0, 0, size, size);
-  });
-}
 
-function createCoronaCanvas(): HTMLCanvasElement {
-  return createCanvas(512, (ctx, size) => {
-    const c = size / 2;
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-
-    // Broad, very soft outer envelope. The centre remains transparent so the
-    // foreground lunar silhouette stays perfectly dark.
-    const haze = ctx.createRadialGradient(c, c, c * 0.22, c, c, c * 0.68);
-    haze.addColorStop(0, 'rgba(255,255,255,0)');
-    haze.addColorStop(0.28, 'rgba(255,245,226,0.012)');
-    haze.addColorStop(0.53, 'rgba(255,239,216,0.055)');
-    haze.addColorStop(0.78, 'rgba(205,220,255,0.018)');
-    haze.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.fillStyle = haze;
-    ctx.fillRect(0, 0, size, size);
-
-    // The bright inner rim is centred at 0.35 of the canvas radius. With the
-    // proxy scale below this lines up with the apparent solar limb; the Moon
-    // itself masks the inner half, leaving the corona outside its silhouette.
-    const ring = ctx.createRadialGradient(c, c, c * 0.27, c, c, c * 0.43);
-    ring.addColorStop(0, 'rgba(255,255,255,0)');
-    ring.addColorStop(0.34, 'rgba(255,255,255,0)');
-    ring.addColorStop(0.50, 'rgba(255,245,222,0.62)');
-    ring.addColorStop(0.60, 'rgba(255,252,239,0.96)');
-    ring.addColorStop(0.70, 'rgba(255,240,211,0.66)');
-    ring.addColorStop(0.84, 'rgba(235,232,224,0.22)');
-    ring.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.fillStyle = ring;
-    ctx.fillRect(0, 0, size, size);
-
-    // Deterministic, irregular radial streamers (no per-frame random shimmer).
-    // Their maximum reach is 0.65 canvas-radii, calibrated to 1.85 solar radii.
-    for (let i = 0; i < 192; i += 1) {
-      const angle = (i / 192) * Math.PI * 2;
-      const wave = 0.5 + 0.5 * Math.sin(i * 1.731 + Math.cos(i * 0.37));
-      const jitter = 0.012 * Math.sin(i * 2.173) + 0.008 * Math.cos(i * 1.317);
-      const inner = c * (0.345 + jitter);
-      const outer = c * (0.565 + 0.085 * wave);
-      const middle = inner + (outer - inner) * (0.48 + 0.12 * Math.sin(i * 0.91));
-      const bend = c * (0.008 + 0.026 * (0.5 + 0.5 * Math.sin(i * 1.19)));
-      const tangentX = -Math.sin(angle);
-      const tangentY = Math.cos(angle);
-      const alpha = 0.035 + 0.13 * wave;
-
-      ctx.beginPath();
-      ctx.moveTo(c + Math.cos(angle) * inner, c + Math.sin(angle) * inner);
-      ctx.quadraticCurveTo(
-        c + Math.cos(angle) * middle + tangentX * bend,
-        c + Math.sin(angle) * middle + tangentY * bend,
-        c + Math.cos(angle) * outer,
-        c + Math.sin(angle) * outer,
-      );
-      ctx.strokeStyle = `rgba(255,246,226,${alpha})`;
-      ctx.lineWidth = 0.65 + 1.15 * wave;
-      ctx.stroke();
-    }
-
-    // A few wider streamers create the long, uneven structures seen around
-    // totality without turning the corona into a uniform circular glow.
-    for (let i = 0; i < 24; i += 1) {
-      const angle = (i / 24) * Math.PI * 2 + 0.035 * Math.sin(i * 2.4);
-      const inner = c * (0.355 + 0.012 * Math.sin(i * 1.7));
-      const outer = c * (0.61 + 0.04 * (0.5 + 0.5 * Math.cos(i * 1.31)));
-      const bend = c * (0.018 + 0.025 * (0.5 + 0.5 * Math.sin(i * 1.83)));
-      ctx.beginPath();
-      ctx.moveTo(c + Math.cos(angle) * inner, c + Math.sin(angle) * inner);
-      ctx.quadraticCurveTo(
-        c + Math.cos(angle + 0.035) * ((inner + outer) * 0.55),
-        c + Math.sin(angle + 0.035) * ((inner + outer) * 0.55) + bend,
-        c + Math.cos(angle) * outer,
-        c + Math.sin(angle) * outer,
-      );
-      ctx.strokeStyle = `rgba(255,249,235,${0.055 + 0.075 * (0.5 + 0.5 * Math.sin(i * 2.07))})`;
-      ctx.lineWidth = 1.1 + (i % 3) * 0.65;
-      ctx.stroke();
-    }
-
-    // Delicate pearly edge around the occulted photosphere.
-    const limb = ctx.createRadialGradient(c, c, c * 0.335, c, c, c * 0.385);
-    limb.addColorStop(0, 'rgba(255,255,255,0)');
-    limb.addColorStop(0.48, 'rgba(255,252,242,0.18)');
-    limb.addColorStop(0.68, 'rgba(255,247,226,0.32)');
-    limb.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.fillStyle = limb;
-    ctx.fillRect(0, 0, size, size);
-
-    ctx.restore();
+    ctx.fillStyle = 'rgba(255,255,255,0.88)';
+    ctx.beginPath();
+    ctx.arc(c, c, c * 0.075, 0, Math.PI * 2);
+    ctx.fill();
   });
 }
 
@@ -237,6 +229,19 @@ function pointOnProxySphere(camera: Cartesian3, direction: Cartesian3, distance:
   );
 }
 
+
+function focalLengthPixels(camera: Camera, viewer: Viewer): number {
+  const frustum = camera.frustum as unknown as { fov?: number; aspectRatio?: number };
+  const height = Math.max(1, viewer.scene.drawingBufferHeight);
+  const aspect = frustum.aspectRatio ?? (viewer.scene.drawingBufferWidth / height);
+  const fov = frustum.fov;
+  if (typeof fov !== 'number' || !Number.isFinite(fov) || fov <= 0 || fov >= PI) {
+    return height / (2 * Math.tan((45 * PI / 180) * 0.5));
+  }
+  const verticalFov = aspect <= 1 ? fov : 2 * Math.atan(Math.tan(fov * 0.5) / aspect);
+  return height / (2 * Math.tan(verticalFov * 0.5));
+}
+
 /**
  * Adds screen-faithful, metre-sized optical details to the same DE440 camera
  * proxies as the Sun and Moon. It never changes physical ephemeris positions.
@@ -248,12 +253,46 @@ export class EclipseOpticalEffects {
   private readonly diamond: EclipseBillboard;
   private readonly beads: EclipseBillboard[];
   private destroyed = false;
+  private readonly originalSkyAtmosphere: { brightnessShift: number; hueShift: number; saturationShift: number } | null;
+  private readonly originalAtmosphere: { brightnessShift: number; hueShift: number; saturationShift: number } | null;
+  private readonly skyGradientStage: PostProcessStage;
+  private readonly skyMoonCenter = new Cartesian2(-2, -2);
+  private skyMoonRadius = 0;
+  private skyViewportAspect = 1;
+  private skyAmbienceBlend = 0;
+  private lastSkyAmbienceUpdateMs = 0;
 
   constructor(viewer: Viewer) {
     this.viewer = viewer;
+    this.lastSkyAmbienceUpdateMs = performance.now();
+    const skyGradientStage = new PostProcessStage({
+      name: 'eclipse-totality-dusk-sky-v6',
+      fragmentShader: TOTALITY_SKY_FRAGMENT_SHADER,
+      uniforms: {
+        eclipseBlend: () => this.skyAmbienceBlend,
+        moonCenter: () => this.skyMoonCenter,
+        moonRadius: () => this.skyMoonRadius,
+        viewportAspect: () => this.skyViewportAspect,
+      },
+    });
+    this.skyGradientStage = skyGradientStage;
+    viewer.scene.postProcessStages.add(skyGradientStage);
+    this.skyGradientStage.enabled = false;
+    const sky = viewer.scene.skyAtmosphere;
+    this.originalSkyAtmosphere = sky ? {
+      brightnessShift: sky.brightnessShift,
+      hueShift: sky.hueShift,
+      saturationShift: sky.saturationShift,
+    } : null;
+    const atmosphere = viewer.scene.atmosphere;
+    this.originalAtmosphere = atmosphere ? {
+      brightnessShift: atmosphere.brightnessShift,
+      hueShift: atmosphere.hueShift,
+      saturationShift: atmosphere.saturationShift,
+    } : null;
     this.collection = viewer.scene.primitives.add(new BillboardCollection());
     this.corona = this.collection.add({
-      image: createCoronaCanvas(),
+      image: CORONA_TEXTURE_URL,
       position: Cartesian3.ZERO,
       width: 1,
       height: 1,
@@ -283,6 +322,91 @@ export class EclipseOpticalEffects {
       verticalOrigin: VerticalOrigin.CENTER,
       show: false,
     }));
+  }
+
+  private updateSkyMoonMask(moonDirection: Cartesian3, moonAngularRadius: number): void {
+    const scene = this.viewer.scene;
+    const width = Math.max(1, scene.drawingBufferWidth);
+    const height = Math.max(1, scene.drawingBufferHeight);
+    this.skyViewportAspect = width / height;
+
+    const camera = scene.camera;
+    const forward = Cartesian3.normalize(Cartesian3.clone(camera.directionWC), new Cartesian3());
+    const depth = Cartesian3.dot(moonDirection, forward);
+    if (!(depth > 1e-8)) {
+      this.skyMoonCenter.x = -2;
+      this.skyMoonCenter.y = -2;
+      this.skyMoonRadius = 0;
+      return;
+    }
+
+    const right = Cartesian3.normalize(Cartesian3.clone(camera.rightWC), new Cartesian3());
+    const up = Cartesian3.normalize(Cartesian3.clone(camera.upWC), new Cartesian3());
+    const focal = focalLengthPixels(camera, this.viewer);
+    // Post-process UVs use a bottom-left origin, while screen Y increases downward.
+    this.skyMoonCenter.x = clamp(0.5 + focal * Cartesian3.dot(moonDirection, right) / (depth * width), -2, 3);
+    this.skyMoonCenter.y = clamp(0.5 + focal * Cartesian3.dot(moonDirection, up) / (depth * height), -2, 3);
+    this.skyMoonRadius = clamp(focal * Math.tan(moonAngularRadius) / height, 0, 1.5);
+  }
+
+  // Smoothly transition the daylight ambience through the eclipse and back.
+  // Hue and saturation are deliberately kept at their original values to avoid
+  // the green/olive colour cast seen around the solar disc in the previous build.
+  private updateTotalitySkyAmbience(coverage: number): void {
+    if (this.viewer.isDestroyed()) return;
+    const scene = this.viewer.scene;
+
+    // Start the ambient dimming during deep partiality and reach the eclipse
+    // twilight gradually near totality. The same curve is used on the way out.
+    const t = clamp((coverage - 0.80) / (0.9995 - 0.80), 0, 1);
+    const easedTarget = t * t * (3 - 2 * t);
+
+    // Time-based low-pass smoothing prevents brightness jumps if simulation time
+    // or eclipse coverage changes abruptly. At 30 FPS the response is about 0.55 s.
+    const now = performance.now();
+    const elapsed = clamp((now - this.lastSkyAmbienceUpdateMs) / 1000, 0, 0.12);
+    this.lastSkyAmbienceUpdateMs = now;
+    const response = 1 - Math.exp(-elapsed / 0.55);
+    this.skyAmbienceBlend += (easedTarget - this.skyAmbienceBlend) * response;
+    if (Math.abs(easedTarget - this.skyAmbienceBlend) < 0.0005) {
+      this.skyAmbienceBlend = easedTarget;
+    }
+    const blend = clamp(this.skyAmbienceBlend, 0, 1);
+
+    if (scene.skyAtmosphere && this.originalSkyAtmosphere) {
+      scene.skyAtmosphere.brightnessShift = this.originalSkyAtmosphere.brightnessShift + (-0.38 - this.originalSkyAtmosphere.brightnessShift) * blend;
+      scene.skyAtmosphere.hueShift = this.originalSkyAtmosphere.hueShift;
+      scene.skyAtmosphere.saturationShift = this.originalSkyAtmosphere.saturationShift;
+    }
+
+    if (scene.atmosphere && this.originalAtmosphere) {
+      scene.atmosphere.brightnessShift = this.originalAtmosphere.brightnessShift + (-0.12 - this.originalAtmosphere.brightnessShift) * blend;
+      scene.atmosphere.hueShift = this.originalAtmosphere.hueShift;
+      scene.atmosphere.saturationShift = this.originalAtmosphere.saturationShift;
+    }
+
+    // A depth-masked screen-space gradient replaces the previous flat grey-blue
+    // clear-colour tint. The stage affects only sky pixels and preserves the Moon.
+    this.skyGradientStage.enabled = blend > 0.001;
+    scene.requestRender();
+  }
+
+  private restoreTotalitySkyAmbience(): void {
+    if (this.viewer.isDestroyed()) return;
+    this.skyAmbienceBlend = 0;
+    this.lastSkyAmbienceUpdateMs = performance.now();
+    const scene = this.viewer.scene;
+    if (scene.skyAtmosphere && this.originalSkyAtmosphere) {
+      scene.skyAtmosphere.brightnessShift = this.originalSkyAtmosphere.brightnessShift;
+      scene.skyAtmosphere.hueShift = this.originalSkyAtmosphere.hueShift;
+      scene.skyAtmosphere.saturationShift = this.originalSkyAtmosphere.saturationShift;
+    }
+    if (scene.atmosphere && this.originalAtmosphere) {
+      scene.atmosphere.brightnessShift = this.originalAtmosphere.brightnessShift;
+      scene.atmosphere.hueShift = this.originalAtmosphere.hueShift;
+      scene.atmosphere.saturationShift = this.originalAtmosphere.saturationShift;
+    }
+    this.skyGradientStage.enabled = false;
   }
 
   update(input: EclipseOpticalUpdate): void {
@@ -318,9 +442,15 @@ export class EclipseOpticalEffects {
     const coverage = clamp(overlap / (PI * sunAngularRadius * sunAngularRadius), 0, 1);
     const totalityCapable = moonAngularRadius >= sunAngularRadius;
     const isTotality = totalityCapable && separation + sunAngularRadius <= moonAngularRadius + 1e-11;
+    this.updateSkyMoonMask(cameraToMoon, moonAngularRadius);
+
+    // Update sky ambience for every valid ephemeris frame, not only near C2/C3.
+    // This is essential: the outgoing fade must continue after optical effects hide.
+    this.updateTotalitySkyAmbience(coverage);
 
     if (coverage < DIAMOND_START_COVERAGE || !totalityCapable) {
-      this.hide();
+      this.hideOpticalBillboards();
+      this.viewer.scene.requestRender();
       return;
     }
 
@@ -331,12 +461,11 @@ export class EclipseOpticalEffects {
     const sunProxyRadius = Math.tan(sunAngularRadius) * sunProxyDistance;
     const moonProxyRadius = Math.tan(moonAngularRadius) * input.visualDistanceM;
 
-    // TOTALITY_SOLAR_CORONA_ENABLED_V1
-    // The source Unreal implementation reveals the corona at full totality.
-    // Keep it behind the lunar silhouette and in front of the solar proxy.
-    const coronaTotalAlpha = isTotality
-      ? clamp((coverage - 0.998) / (1.0 - 0.998), 0, 1)
-      : 0;
+    // TOTALITY_CORONA_REFERENCE_PHOTO_V4
+    // Use the user's photographed corona as a transparent annulus. Its outer
+    // edge is 1.40 lunar radii: only 20% of the Moon's diameter extends beyond
+    // each limb. The centre is transparent so the foreground Moon stays black.
+    const coronaTotalAlpha = isTotality ? 1 : 0;
     if (coronaTotalAlpha > 0) {
       this.corona.show = true;
       const coronaDepth = input.visualDistanceM + Math.min(
@@ -344,14 +473,13 @@ export class EclipseOpticalEffects {
         moonProxyRadius * 0.35,
       );
       this.corona.position = pointOnProxySphere(input.cameraPositionEcef, cameraToMoon, coronaDepth);
-      // Canvas streamers end at 0.65 of its radius. Scale the billboard so
-      // that this outer edge reaches 1.85 solar radii, while the bright inner
-      // rim at 0.35 of the canvas radius aligns with the solar limb.
-      const coronaCanvasRadiusInSolarRadii = CORONA_OUTER_RADIUS_IN_SOLAR_RADII /
-        CORONA_STREAMER_OUTER_RADIUS_FRACTION;
-      this.corona.width = Math.max(1, 2 * sunProxyRadius * coronaCanvasRadiusInSolarRadii);
+      this.corona.width = Math.max(
+        1,
+        2 * moonProxyRadius * CORONA_TEXTURE_OUTER_RADIUS_IN_MOON_RADII,
+      );
       this.corona.height = this.corona.width;
-      this.corona.color = new Color(1, 1, 1, coronaTotalAlpha);
+      // The reference texture already contains its photographed luminance/alpha.
+      this.corona.color = new Color(1, 1, 1, 0.84 * coronaTotalAlpha);
     } else {
       this.corona.show = false;
     }
@@ -373,10 +501,10 @@ export class EclipseOpticalEffects {
       this.diamond.show = pulse > 0.001;
       this.diamond.position = pointOnProxySphere(input.cameraPositionEcef, diamondDirection, input.visualDistanceM + 2_500);
       // Larger than the photosphere so the star-shaped flash extends beyond the limb.
-      this.diamond.width = Math.max(1, 2 * sunProxyRadius * 1.75);
+      this.diamond.width = Math.max(1, 2 * sunProxyRadius * 0.68);
       this.diamond.height = this.diamond.width;
-      this.diamond.color = new Color(1, 0.98, 0.88, clamp(pulse, 0, 1));
-      this.diamond.scale = 0.72 + pulse * 0.55;
+      this.diamond.color = new Color(1, 0.99, 0.92, clamp(pulse * 0.92, 0, 0.92));
+      this.diamond.scale = 0.86 + pulse * 0.24;
     } else {
       this.diamond.show = false;
     }
@@ -394,11 +522,11 @@ export class EclipseOpticalEffects {
       }
       const baseDirection = rotateAroundAxis(cameraToMoon, rotationAxis, BAILEY_EDGE_OFFSET_DEG * DEG);
       const timeSeconds = performance.now() / 1000;
-      const beadWidth = Math.max(1, 2 * sunProxyRadius * 0.12);
+      const beadWidth = Math.max(1, 2 * sunProxyRadius * 0.055);
       for (let i = 0; i < this.beads.length; i += 1) {
         const beadDirection = rotateAroundAxis(baseDirection, cameraToMoon, BEAD_POSITION_ANGLES_DEG[i] * DEG);
         const flicker = 0.8 + 0.2 * Math.abs(Math.sin(timeSeconds * (10 + i * 2)));
-        const alpha = clamp(beadCurve * flicker, 0, 1);
+        const alpha = clamp(beadCurve * flicker * 0.9, 0, 0.92);
         const bead = this.beads[i];
         bead.show = alpha > 0.001;
         bead.position = pointOnProxySphere(input.cameraPositionEcef, beadDirection, input.visualDistanceM + 2_500);
@@ -413,16 +541,30 @@ export class EclipseOpticalEffects {
     this.viewer.scene.requestRender();
   }
 
-  hide(): void {
-    if (this.destroyed) return;
+  private hideOpticalBillboards(): void {
     this.corona.show = false;
     this.diamond.show = false;
     for (const bead of this.beads) bead.show = false;
   }
 
+  hide(): void {
+    if (this.destroyed) return;
+    // Fade back to the original daylight ambience instead of restoring it in one frame.
+    this.updateTotalitySkyAmbience(0);
+    this.skyMoonCenter.x = -2;
+    this.skyMoonCenter.y = -2;
+    this.skyMoonRadius = 0;
+    this.hideOpticalBillboards();
+    this.viewer.scene.requestRender();
+  }
+
   destroy(): void {
     if (this.destroyed) return;
+    this.restoreTotalitySkyAmbience();
     this.destroyed = true;
-    if (!this.viewer.isDestroyed()) this.viewer.scene.primitives.remove(this.collection);
+    if (!this.viewer.isDestroyed()) {
+      this.viewer.scene.postProcessStages.remove(this.skyGradientStage);
+      this.viewer.scene.primitives.remove(this.collection);
+    }
   }
 }
