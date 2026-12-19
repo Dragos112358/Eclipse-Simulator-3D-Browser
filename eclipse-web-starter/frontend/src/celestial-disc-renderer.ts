@@ -15,11 +15,6 @@ const SOLAR_PROXY_DEPTH_OFFSET_M = 250_000;
 const PI = Math.PI;
 const TWO_PI = PI * 2;
 
-// ECLIPSE_NEW_MOON_PHASE_RENDERING_V4
-// Mean apparent relative Sun-Moon motion is about 0.5 deg/hour.
-// 1.55 deg is an approximate +/-3 hour window around new Moon.
-const ECLIPSE_NEW_MOON_WINDOW_RAD = 1.55 * PI / 180;
-
 export type CelestialDiscFrame = {
   camera: Camera;
   cameraPositionEcef: Cartesian3;
@@ -61,22 +56,6 @@ function createSunBallCanvas(): HTMLCanvasElement {
   context.arc(centre, centre, radius, 0, TWO_PI);
   context.fill();
   // SOLAR_DISC_NO_OUTLINE_V7: the transparent canvas edge defines the solar limb.
-  return canvas;
-}
-
-function createBlackMoonCanvas(): HTMLCanvasElement {
-  const canvas = document.createElement('canvas');
-  canvas.width = DISC_SIZE;
-  canvas.height = DISC_SIZE;
-  const context = canvas.getContext('2d');
-  if (!context) throw new Error('Could not create the black lunar-silhouette canvas.');
-  const centre = DISC_SIZE * 0.5;
-  const radius = centre - 1;
-  context.clearRect(0, 0, DISC_SIZE, DISC_SIZE);
-  context.fillStyle = '#010205';
-  context.beginPath();
-  context.arc(centre, centre, radius, 0, TWO_PI);
-  context.fill();
   return canvas;
 }
 
@@ -286,8 +265,6 @@ export class CelestialDiscRenderer {
   private moonBaseCanvas = createFallbackMoonCanvas();
   private moonCanvas = this.moonBaseCanvas;
   private moonImageUrl = canvasToDataUrl(this.moonCanvas);
-  private readonly blackMoonCanvas = createBlackMoonCanvas();
-  private readonly blackMoonImageUrl = canvasToDataUrl(this.blackMoonCanvas);
   // Live screen-space layer; no per-frame dataURL decoding.
   private eclipseMoonOverlayCanvas: HTMLCanvasElement | null = null;
   private eclipseMoonOverlayContext: CanvasRenderingContext2D | null = null;
@@ -332,9 +309,7 @@ export class CelestialDiscRenderer {
       this.moonBaseCanvas = projectEquirectangularToDisc(image);
       this.moonCanvas = this.moonBaseCanvas;
       this.moonImageUrl = canvasToDataUrl(this.moonCanvas);
-      if (this.moonDisc.image !== this.blackMoonImageUrl) {
-        this.moonDisc.image = this.moonImageUrl;
-      }
+      this.moonDisc.image = this.moonImageUrl;
       this.viewer.scene.requestRender();
     } catch (error) {
       console.warn('[Celestial discs] Lunar texture unavailable; using a clean procedural Moon.', error);
@@ -345,6 +320,7 @@ export class CelestialDiscRenderer {
   // STABLE_SOLAR_LUNAR_BILLBOARDS_V2
   // TEXTURED_ECLIPSE_MOON_V1
   update(frame: CelestialDiscFrame): void {
+    // MOON_PHASE_CONTINUOUS_WITH_BLACK_ONLY_IN_SOLAR_OVERLAP_V4
     if (this.destroyed || this.viewer.isDestroyed()) return;
     if (!(frame.visualDistanceM > 0) ||
         !(frame.sunAngularDiameterDeg > 0) || !(frame.moonAngularDiameterDeg > 0)) {
@@ -386,9 +362,6 @@ export class CelestialDiscRenderer {
     // The Moon is a foreground silhouette only when it is actually closer to
     // the camera and its apparent disc intersects the apparent solar disc.
     const eclipsing = cameraMoonDistance < cameraSunDistance && coverage > 1e-10;
-    // At a solar eclipse the Moon is at new phase. Suppress the tiny
-    // phase crescent for an approximately +/-3 hour conjunction window.
-    const nearNewMoonEclipseWindow = separation <= ECLIPSE_NEW_MOON_WINDOW_RAD;
     const sunAngularDiameterDeg = sunAngularRadius * 360 / PI;
     const moonAngularDiameterDeg = moonAngularRadius * 360 / PI;
 
@@ -428,20 +401,21 @@ export class CelestialDiscRenderer {
 
     this.sunDisc.show = sunOnScreen; // CORONA_CAMERA_VISIBILITY_AND_LUMINANCE_MASK_V3_1
     if (eclipsing && sunOnScreen && moonOnScreen && moonScreen && sunScreen) {
-      // The Moon texture is drawn in screen space only while both bodies are visible.
+      // Keep the physically phase-lit Moon texture. A separate transparent
+      // screen-space layer paints black only where Moon and Sun actually overlap.
       if (this.sunDisc.image !== this.sunImageUrl) this.sunDisc.image = this.sunImageUrl;
-      this.moonDisc.show = false;
-      this.drawTexturedEclipseMoon(sunScreen, moonScreen, sunPixels, moonPixels);
+      if (this.moonDisc.image !== this.moonImageUrl) this.moonDisc.image = this.moonImageUrl;
+      this.moonDisc.show = true;
+      this.drawBlackEclipseOverlap(sunScreen, moonScreen, sunPixels, moonPixels);
     } else {
       this.clearTexturedEclipseMoon();
       if (this.moonDisc.image !== this.moonImageUrl) this.moonDisc.image = this.moonImageUrl;
-      // A black eclipse overlay is never left behind after the Sun leaves the frame.
       this.moonDisc.show = moonOnScreen;
     }
 
-    // The Moon's photographic phase is only used outside a solar eclipse.
-    // During any overlap, the Moon remains an opaque black silhouette.
-    if (!eclipsing && !nearNewMoonEclipseWindow && moonScreen && this.moonImage) {
+    // Recalculate the real lunar phase continuously, including during an eclipse.
+    // The unlit hemisphere stays transparent; overlap black is drawn separately.
+    if (moonScreen && this.moonImage) {
       const moonToSun = Cartesian3.subtract(frame.sunEcef, frame.moonEcef, new Cartesian3());
       Cartesian3.normalize(moonToSun, moonToSun);
       const camera = frame.camera;
@@ -463,9 +437,8 @@ export class CelestialDiscRenderer {
     this.viewer.scene.requestRender();
   }
 
-  // Draw only the full black lunar silhouette clipped to the solar photosphere.
-  // The phase-lit crescent is suppressed around new Moon, outside this overlap.
-  // The remaining part of the Moon (outside the Sun) keeps the real texture/crescent.
+  // The Moon billboard retains its real illumination phase. This overlay
+  // paints opaque black exclusively where the lunar disc covers the Sun.
   private drawBlackEclipseOverlap(
     sunScreen: { x: number; y: number },
     moonScreen: { x: number; y: number },
@@ -476,17 +449,16 @@ export class CelestialDiscRenderer {
     const parent = sceneCanvas.parentElement;
     if (
       !parent ||
-      !this.moonCanvas ||
-      this.moonCanvas.width <= 0 ||
-      this.moonCanvas.height <= 0 ||
+      !Number.isFinite(sunScreen.x) ||
+      !Number.isFinite(sunScreen.y) ||
+      !Number.isFinite(moonScreen.x) ||
+      !Number.isFinite(moonScreen.y) ||
       !Number.isFinite(sunDiameter) ||
       !Number.isFinite(moonDiameter) ||
       sunDiameter <= 0 ||
       moonDiameter <= 0
     ) {
       this.clearTexturedEclipseMoon();
-      if (this.moonDisc.image !== this.blackMoonImageUrl) this.moonDisc.image = this.blackMoonImageUrl;
-      this.moonDisc.show = true;
       return;
     }
 
@@ -504,18 +476,16 @@ export class CelestialDiscRenderer {
     const context = this.eclipseMoonOverlayContext;
     if (!context) {
       this.clearTexturedEclipseMoon();
-      if (this.moonDisc.image !== this.blackMoonImageUrl) this.moonDisc.image = this.blackMoonImageUrl;
-      this.moonDisc.show = true;
       return;
     }
 
-    // Keep the overlay in the same CSS-pixel coordinate system as the renderer's
-    // projected screen points; use DPR only for backing-store sharpness.
     if (this.eclipseMoonOverlayParent !== parent) {
       if (this.eclipseMoonOverlayCanvas.parentElement) {
-        this.eclipseMoonOverlayCanvas.parentElement.removeChild(this.eclipseMoonOverlayCanvas);
+        this.eclipseMoonOverlayCanvas.parentElement.removeChild(overlay);
       }
-      if (window.getComputedStyle(parent).position === 'static') parent.style.position = 'relative';
+      if (window.getComputedStyle(parent).position === 'static') {
+        parent.style.position = 'relative';
+      }
       parent.appendChild(overlay);
       this.eclipseMoonOverlayParent = parent;
     }
@@ -524,10 +494,8 @@ export class CelestialDiscRenderer {
     const parentRect = parent.getBoundingClientRect();
     const cssWidth = sceneCanvas.clientWidth || sceneCanvas.width;
     const cssHeight = sceneCanvas.clientHeight || sceneCanvas.height;
-    if (cssWidth <= 0 || cssHeight <= 0) {
+    if (!(cssWidth > 0 && cssHeight > 0)) {
       this.clearTexturedEclipseMoon();
-      if (this.moonDisc.image !== this.blackMoonImageUrl) this.moonDisc.image = this.blackMoonImageUrl;
-      this.moonDisc.show = true;
       return;
     }
 
@@ -549,169 +517,29 @@ export class CelestialDiscRenderer {
     context.imageSmoothingEnabled = true;
     context.imageSmoothingQuality = 'high';
 
-    // projectDirectionToScreen returns centre-relative drawing-buffer pixels,
-    // with +Y upwards. Convert to canvas-local CSS pixels (+Y downwards).
-    // This is essential on HiDPI/Windows display scaling and while zooming.
+    // Screen projection is centred on the drawing buffer and +Y points up.
+    // Convert to canvas-local CSS pixels, where the origin is top-left.
     const bufferWidth = Math.max(1, this.viewer.scene.drawingBufferWidth);
     const bufferHeight = Math.max(1, this.viewer.scene.drawingBufferHeight);
     const scaleX = cssWidth / bufferWidth;
     const scaleY = cssHeight / bufferHeight;
-
     const sunCenterX = cssWidth * 0.5 + sunScreen.x * scaleX;
     const sunCenterY = cssHeight * 0.5 - sunScreen.y * scaleY;
     const moonCenterX = cssWidth * 0.5 + moonScreen.x * scaleX;
     const moonCenterY = cssHeight * 0.5 - moonScreen.y * scaleY;
-
     const sunRadiusX = sunDiameter * scaleX * 0.5;
     const sunRadiusY = sunDiameter * scaleY * 0.5;
     const moonRadiusX = moonDiameter * scaleX * 0.5;
     const moonRadiusY = moonDiameter * scaleY * 0.5;
 
-    // During the near-new-Moon window, do not draw the phase-lit texture
-    // outside the solar disc. The only visible Moon is the black overlap.
-    // Second pass: paint a complete black lunar silhouette only inside the
-    // part of the Moon that overlaps the solar photosphere. This pass is
-    // independent of lunar phase, so even a 1-5% crescent cannot punch holes
-    // into the black silhouette covering the Sun.
+    // Paint black only in (Sun disc) INTERSECTION (Moon disc).
+    // All pixels outside this intersection remain fully transparent.
     context.save();
     context.beginPath();
     context.ellipse(sunCenterX, sunCenterY, sunRadiusX, sunRadiusY, 0, 0, Math.PI * 2);
     context.clip();
     context.beginPath();
     context.ellipse(moonCenterX, moonCenterY, moonRadiusX, moonRadiusY, 0, 0, Math.PI * 2);
-    context.fillStyle = '#010205';
-    context.fill();
-    context.restore();
-  }
-
-  // Draw the existing, phase-lit lunar texture above the solar photosphere.
-  // The lunar area that overlaps the Sun is then masked to a true black silhouette.
-  // The remaining part of the Moon (outside the Sun) keeps the real texture/crescent.
-  // MOON_OVERLAY_CENTERED_SCREEN_TO_CSS_COORDINATES_V2
-  // projectDirectionToScreen() returns pixels relative to the viewport centre,
-  // with +Y pointing up. Canvas uses a top-left origin and +Y pointing down.
-  // Convert both axes and drawing-buffer pixels to CSS pixels before drawing.
-  private drawTexturedEclipseMoon(
-    sunScreen: { x: number; y: number },
-    moonScreen: { x: number; y: number },
-    sunDiameter: number,
-    moonDiameter: number,
-  ): void {
-    const sceneCanvas = this.viewer.scene.canvas;
-    const parent = sceneCanvas.parentElement;
-    if (
-      !parent ||
-      !this.moonCanvas ||
-      this.moonCanvas.width <= 0 ||
-      this.moonCanvas.height <= 0 ||
-      !Number.isFinite(sunDiameter) ||
-      !Number.isFinite(moonDiameter) ||
-      sunDiameter <= 0 ||
-      moonDiameter <= 0
-    ) {
-      this.clearTexturedEclipseMoon();
-      if (this.moonDisc.image !== this.blackMoonImageUrl) this.moonDisc.image = this.blackMoonImageUrl;
-      this.moonDisc.show = true;
-      return;
-    }
-
-    if (!this.eclipseMoonOverlayCanvas) {
-      this.eclipseMoonOverlayCanvas = document.createElement('canvas');
-      this.eclipseMoonOverlayCanvas.setAttribute('aria-hidden', 'true');
-      this.eclipseMoonOverlayCanvas.style.position = 'absolute';
-      this.eclipseMoonOverlayCanvas.style.pointerEvents = 'none';
-      this.eclipseMoonOverlayCanvas.style.zIndex = '3';
-      this.eclipseMoonOverlayCanvas.style.display = 'none';
-      this.eclipseMoonOverlayContext = this.eclipseMoonOverlayCanvas.getContext('2d');
-    }
-
-    const overlay = this.eclipseMoonOverlayCanvas;
-    const context = this.eclipseMoonOverlayContext;
-    if (!context) {
-      this.clearTexturedEclipseMoon();
-      if (this.moonDisc.image !== this.blackMoonImageUrl) this.moonDisc.image = this.blackMoonImageUrl;
-      this.moonDisc.show = true;
-      return;
-    }
-
-    if (this.eclipseMoonOverlayParent !== parent) {
-      if (this.eclipseMoonOverlayCanvas.parentElement) {
-        this.eclipseMoonOverlayCanvas.parentElement.removeChild(this.eclipseMoonOverlayCanvas);
-      }
-      if (window.getComputedStyle(parent).position === 'static') parent.style.position = 'relative';
-      parent.appendChild(overlay);
-      this.eclipseMoonOverlayParent = parent;
-    }
-
-    const canvasRect = sceneCanvas.getBoundingClientRect();
-    const parentRect = parent.getBoundingClientRect();
-    const cssWidth = sceneCanvas.clientWidth || sceneCanvas.width;
-    const cssHeight = sceneCanvas.clientHeight || sceneCanvas.height;
-    const drawingWidth = Math.max(1, this.viewer.scene.drawingBufferWidth);
-    const drawingHeight = Math.max(1, this.viewer.scene.drawingBufferHeight);
-    if (cssWidth <= 0 || cssHeight <= 0) {
-      this.clearTexturedEclipseMoon();
-      if (this.moonDisc.image !== this.blackMoonImageUrl) this.moonDisc.image = this.blackMoonImageUrl;
-      this.moonDisc.show = true;
-      return;
-    }
-
-    const pixelRatio = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
-    const backingWidth = Math.max(1, Math.round(cssWidth * pixelRatio));
-    const backingHeight = Math.max(1, Math.round(cssHeight * pixelRatio));
-    if (overlay.width !== backingWidth || overlay.height !== backingHeight) {
-      overlay.width = backingWidth;
-      overlay.height = backingHeight;
-    }
-    overlay.style.left = `${canvasRect.left - parentRect.left}px`;
-    overlay.style.top = `${canvasRect.top - parentRect.top}px`;
-    overlay.style.width = `${cssWidth}px`;
-    overlay.style.height = `${cssHeight}px`;
-    overlay.style.display = 'block';
-
-    context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-    context.clearRect(0, 0, cssWidth, cssHeight);
-    context.imageSmoothingEnabled = true;
-    context.imageSmoothingQuality = 'high';
-
-    // Convert centered drawing-buffer coordinates to top-left CSS coordinates.
-    // The projected Y axis is up, so invert it for Canvas.
-    const scaleX = cssWidth / drawingWidth;
-    const scaleY = cssHeight / drawingHeight;
-    const sunCenterX = cssWidth * 0.5 + sunScreen.x * scaleX;
-    const sunCenterY = cssHeight * 0.5 - sunScreen.y * scaleY;
-    const moonCenterX = cssWidth * 0.5 + moonScreen.x * scaleX;
-    const moonCenterY = cssHeight * 0.5 - moonScreen.y * scaleY;
-    const sunWidthCss = sunDiameter * scaleX;
-    const sunHeightCss = sunDiameter * scaleY;
-    const moonWidthCss = moonDiameter * scaleX;
-    const moonHeightCss = moonDiameter * scaleY;
-
-    // First draw the actual phase-lit Moon at its projected screen position.
-    context.drawImage(
-      this.moonCanvas,
-      moonCenterX - moonWidthCss * 0.5,
-      moonCenterY - moonHeightCss * 0.5,
-      moonWidthCss,
-      moonHeightCss,
-    );
-
-    // Then blacken only the Moon/Sun intersection. Both ellipses use the exact
-    // same coordinate conversion, preventing the overlay from drifting on zoom.
-    context.save();
-    context.beginPath();
-    context.ellipse(
-      sunCenterX, sunCenterY,
-      sunWidthCss * 0.5, sunHeightCss * 0.5,
-      0, 0, Math.PI * 2,
-    );
-    context.clip();
-    context.beginPath();
-    context.ellipse(
-      moonCenterX, moonCenterY,
-      moonWidthCss * 0.5, moonHeightCss * 0.5,
-      0, 0, Math.PI * 2,
-    );
     context.fillStyle = '#010205';
     context.fill();
     context.restore();
