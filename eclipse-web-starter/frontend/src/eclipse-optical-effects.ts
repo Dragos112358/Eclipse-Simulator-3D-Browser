@@ -25,6 +25,9 @@ const BAILEY_EDGE_OFFSET_DEG = 0.28; // Exact angular offset used by the Unreal 
 const DIAMOND_START_COVERAGE = 0.997;   // 99.7%, matching the supplied Unreal logic.
 const BEADS_START_COVERAGE = 0.99925;   // 99.925%, matching the supplied Unreal logic.
 const OPTICAL_EFFECTS_END_COVERAGE = 0.99999;
+// The outer coronal streamers extend to 1.85 apparent solar radii.
+const CORONA_OUTER_RADIUS_IN_SOLAR_RADII = 1.85;
+const CORONA_STREAMER_OUTER_RADIUS_FRACTION = 0.65;
 
 type EclipseOpticalUpdate = {
   cameraPositionEcef: Cartesian3;
@@ -110,40 +113,87 @@ function createCoronaCanvas(): HTMLCanvasElement {
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
 
-    // Soft, structured ring. The dark centre is deliberately transparent so
-    // the foreground Moon proxy supplies the real lunar silhouette.
-    const ring = ctx.createRadialGradient(c, c, c * 0.28, c, c, c * 0.56);
+    // Broad, very soft outer envelope. The centre remains transparent so the
+    // foreground lunar silhouette stays perfectly dark.
+    const haze = ctx.createRadialGradient(c, c, c * 0.22, c, c, c * 0.68);
+    haze.addColorStop(0, 'rgba(255,255,255,0)');
+    haze.addColorStop(0.28, 'rgba(255,245,226,0.012)');
+    haze.addColorStop(0.53, 'rgba(255,239,216,0.055)');
+    haze.addColorStop(0.78, 'rgba(205,220,255,0.018)');
+    haze.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = haze;
+    ctx.fillRect(0, 0, size, size);
+
+    // The bright inner rim is centred at 0.35 of the canvas radius. With the
+    // proxy scale below this lines up with the apparent solar limb; the Moon
+    // itself masks the inner half, leaving the corona outside its silhouette.
+    const ring = ctx.createRadialGradient(c, c, c * 0.27, c, c, c * 0.43);
     ring.addColorStop(0, 'rgba(255,255,255,0)');
-    ring.addColorStop(0.20, 'rgba(255,255,255,0)');
-    ring.addColorStop(0.37, 'rgba(255,246,222,0.10)');
-    ring.addColorStop(0.46, 'rgba(255,250,238,0.92)');
-    ring.addColorStop(0.53, 'rgba(211,224,255,0.24)');
-    ring.addColorStop(0.72, 'rgba(255,234,201,0.05)');
+    ring.addColorStop(0.34, 'rgba(255,255,255,0)');
+    ring.addColorStop(0.50, 'rgba(255,245,222,0.62)');
+    ring.addColorStop(0.60, 'rgba(255,252,239,0.96)');
+    ring.addColorStop(0.70, 'rgba(255,240,211,0.66)');
+    ring.addColorStop(0.84, 'rgba(235,232,224,0.22)');
     ring.addColorStop(1, 'rgba(255,255,255,0)');
     ctx.fillStyle = ring;
     ctx.fillRect(0, 0, size, size);
 
-    // Fine, uneven coronal streamers, intentionally subtle rather than a solid halo.
-    for (let i = 0; i < 88; i += 1) {
-      const angle = (i / 88) * Math.PI * 2;
-      const jitter = 0.04 * Math.sin(i * 2.173) + 0.025 * Math.cos(i * 1.317);
-      const inner = c * (0.405 + jitter * 0.2);
-      const outer = c * (0.52 + 0.13 * (0.5 + 0.5 * Math.sin(i * 1.91)));
+    // Deterministic, irregular radial streamers (no per-frame random shimmer).
+    // Their maximum reach is 0.65 canvas-radii, calibrated to 1.85 solar radii.
+    for (let i = 0; i < 192; i += 1) {
+      const angle = (i / 192) * Math.PI * 2;
+      const wave = 0.5 + 0.5 * Math.sin(i * 1.731 + Math.cos(i * 0.37));
+      const jitter = 0.012 * Math.sin(i * 2.173) + 0.008 * Math.cos(i * 1.317);
+      const inner = c * (0.345 + jitter);
+      const outer = c * (0.565 + 0.085 * wave);
+      const middle = inner + (outer - inner) * (0.48 + 0.12 * Math.sin(i * 0.91));
+      const bend = c * (0.008 + 0.026 * (0.5 + 0.5 * Math.sin(i * 1.19)));
+      const tangentX = -Math.sin(angle);
+      const tangentY = Math.cos(angle);
+      const alpha = 0.035 + 0.13 * wave;
+
       ctx.beginPath();
       ctx.moveTo(c + Math.cos(angle) * inner, c + Math.sin(angle) * inner);
-      ctx.lineTo(c + Math.cos(angle) * outer, c + Math.sin(angle) * outer);
-      ctx.strokeStyle = `rgba(255,246,224,${0.06 + 0.16 * (0.5 + 0.5 * Math.sin(i * 1.71))})`;
-      ctx.lineWidth = 0.8 + (i % 4) * 0.45;
+      ctx.quadraticCurveTo(
+        c + Math.cos(angle) * middle + tangentX * bend,
+        c + Math.sin(angle) * middle + tangentY * bend,
+        c + Math.cos(angle) * outer,
+        c + Math.sin(angle) * outer,
+      );
+      ctx.strokeStyle = `rgba(255,246,226,${alpha})`;
+      ctx.lineWidth = 0.65 + 1.15 * wave;
       ctx.stroke();
     }
 
-    const centreGlow = ctx.createRadialGradient(c, c, c * 0.28, c, c, c * 0.47);
-    centreGlow.addColorStop(0, 'rgba(255,255,255,0)');
-    centreGlow.addColorStop(0.76, 'rgba(255,249,238,0.02)');
-    centreGlow.addColorStop(0.93, 'rgba(255,250,240,0.45)');
-    centreGlow.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.fillStyle = centreGlow;
+    // A few wider streamers create the long, uneven structures seen around
+    // totality without turning the corona into a uniform circular glow.
+    for (let i = 0; i < 24; i += 1) {
+      const angle = (i / 24) * Math.PI * 2 + 0.035 * Math.sin(i * 2.4);
+      const inner = c * (0.355 + 0.012 * Math.sin(i * 1.7));
+      const outer = c * (0.61 + 0.04 * (0.5 + 0.5 * Math.cos(i * 1.31)));
+      const bend = c * (0.018 + 0.025 * (0.5 + 0.5 * Math.sin(i * 1.83)));
+      ctx.beginPath();
+      ctx.moveTo(c + Math.cos(angle) * inner, c + Math.sin(angle) * inner);
+      ctx.quadraticCurveTo(
+        c + Math.cos(angle + 0.035) * ((inner + outer) * 0.55),
+        c + Math.sin(angle + 0.035) * ((inner + outer) * 0.55) + bend,
+        c + Math.cos(angle) * outer,
+        c + Math.sin(angle) * outer,
+      );
+      ctx.strokeStyle = `rgba(255,249,235,${0.055 + 0.075 * (0.5 + 0.5 * Math.sin(i * 2.07))})`;
+      ctx.lineWidth = 1.1 + (i % 3) * 0.65;
+      ctx.stroke();
+    }
+
+    // Delicate pearly edge around the occulted photosphere.
+    const limb = ctx.createRadialGradient(c, c, c * 0.335, c, c, c * 0.385);
+    limb.addColorStop(0, 'rgba(255,255,255,0)');
+    limb.addColorStop(0.48, 'rgba(255,252,242,0.18)');
+    limb.addColorStop(0.68, 'rgba(255,247,226,0.32)');
+    limb.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = limb;
     ctx.fillRect(0, 0, size, size);
+
     ctx.restore();
   });
 }
@@ -281,18 +331,25 @@ export class EclipseOpticalEffects {
     const sunProxyRadius = Math.tan(sunAngularRadius) * sunProxyDistance;
     const moonProxyRadius = Math.tan(moonAngularRadius) * input.visualDistanceM;
 
-    // The totality corona sits behind the Moon so the lunar disc naturally masks
-    // its centre through Cesium's depth buffer.
-    // REALISTIC_SUN_BRIGHT_BALL_BLACK_MOON_V4: solar corona intentionally disabled.
-    // Keep Bailey's Beads and the Diamond Ring, but do not draw a corona at totality.
-    const coronaTotalAlpha = 0;
+    // TOTALITY_SOLAR_CORONA_ENABLED_V1
+    // The source Unreal implementation reveals the corona at full totality.
+    // Keep it behind the lunar silhouette and in front of the solar proxy.
+    const coronaTotalAlpha = isTotality
+      ? clamp((coverage - 0.998) / (1.0 - 0.998), 0, 1)
+      : 0;
     if (coronaTotalAlpha > 0) {
       this.corona.show = true;
-      // Place the corona just behind the lunar silhouette but still in front of
-      // the solar photosphere proxy, so the Moon masks the centre and the corona remains visible outside its limb.
-      const coronaDepth = input.visualDistanceM + Math.min(SOLAR_PROXY_DEPTH_OFFSET_M * 0.5, moonProxyRadius * 0.35);
+      const coronaDepth = input.visualDistanceM + Math.min(
+        SOLAR_PROXY_DEPTH_OFFSET_M * 0.5,
+        moonProxyRadius * 0.35,
+      );
       this.corona.position = pointOnProxySphere(input.cameraPositionEcef, cameraToMoon, coronaDepth);
-      this.corona.width = Math.max(1, 2 * moonProxyRadius * 2.6);
+      // Canvas streamers end at 0.65 of its radius. Scale the billboard so
+      // that this outer edge reaches 1.85 solar radii, while the bright inner
+      // rim at 0.35 of the canvas radius aligns with the solar limb.
+      const coronaCanvasRadiusInSolarRadii = CORONA_OUTER_RADIUS_IN_SOLAR_RADII /
+        CORONA_STREAMER_OUTER_RADIUS_FRACTION;
+      this.corona.width = Math.max(1, 2 * sunProxyRadius * coronaCanvasRadiusInSolarRadii);
       this.corona.height = this.corona.width;
       this.corona.color = new Color(1, 1, 1, coronaTotalAlpha);
     } else {
