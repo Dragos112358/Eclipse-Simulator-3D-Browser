@@ -3984,6 +3984,7 @@ export default function App() {
             liveObserver.longitude, liveObserver.latitude, liveObserver.altitude,
             Ellipsoid.WGS84, new Cartesian3(),
           );
+          // CELESTIAL_CAMERA_SPACE_PHYSICAL_RADII_V3
           celestialDiscRendererRef.current?.update({
             camera: current.camera,
             cameraPositionEcef: cameraWorldPosition,
@@ -3992,6 +3993,8 @@ export default function App() {
             moonEcef: targets.Moon,
             sunAngularDiameterDeg: celestialPositionsRef.current.Sun?.angular_diameter_deg ?? 0.533,
             moonAngularDiameterDeg: celestialPositionsRef.current.Moon?.angular_diameter_deg ?? 0.52,
+            sunRadiusKm: celestialPositionsRef.current.Sun?.physical_radius_km ?? 695_700,
+            moonRadiusKm: celestialPositionsRef.current.Moon?.physical_radius_km ?? 1_737.4,
             visualDistanceM: visualDistance,
           });
           eclipseOpticalEffectsRef.current?.update({

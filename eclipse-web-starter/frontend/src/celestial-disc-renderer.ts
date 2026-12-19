@@ -9,6 +9,7 @@ import {
 } from 'cesium';
 
 // REALISTIC_SUN_BRIGHT_BALL_BLACK_MOON_V4
+// PURE_WHITE_SOLAR_DISC_AND_RELIABLE_EYE_ADAPTATION_V3
 const MOON_TEXTURE_URL = '/textures/planets/Moon.jpg';
 const DISC_SIZE = 512;
 const SOLAR_PROXY_DEPTH_OFFSET_M = 250_000;
@@ -23,6 +24,8 @@ export type CelestialDiscFrame = {
   moonEcef: Cartesian3;
   sunAngularDiameterDeg: number;
   moonAngularDiameterDeg: number;
+  sunRadiusKm?: number;
+  moonRadiusKm?: number;
   visualDistanceM: number;
 };
 
@@ -45,30 +48,14 @@ function createSunBallCanvas(): HTMLCanvasElement {
   const centre = DISC_SIZE * 0.5;
   const radius = centre - 1;
 
-  // A clean luminous photosphere, not a photographic/textured orange sphere.
-  // The slight limb falloff gives it a spherical, bright-ball appearance while
-  // retaining the exact DE440 angular diameter at the billboard boundary.
-  const gradient = context.createRadialGradient(
-    centre * 0.46, centre * 0.43, radius * 0.015,
-    centre, centre, radius,
-  );
-  gradient.addColorStop(0.00, '#fffefa');
-  gradient.addColorStop(0.48, '#fffdf1');
-  gradient.addColorStop(0.78, '#fff7d9');
-  gradient.addColorStop(0.93, '#ffefbd');
-  gradient.addColorStop(0.985, '#ffe49a');
-  gradient.addColorStop(1.00, '#ffd36e');
-  context.fillStyle = gradient;
+  // Deliberately a featureless, pure-white photosphere: no texture, radial
+  // gradient, shaded limb, outline, glow or corona. The transparent canvas
+  // boundary is the exact apparent solar limb; billboard size comes from DE440.
+  context.clearRect(0, 0, DISC_SIZE, DISC_SIZE);
+  context.fillStyle = '#FFFFFF';
   context.beginPath();
   context.arc(centre, centre, radius, 0, TWO_PI);
   context.fill();
-
-  // Subtle bright rim, without a corona or oversized lens flare.
-  context.strokeStyle = 'rgba(255, 247, 215, 0.82)';
-  context.lineWidth = 1.25;
-  context.beginPath();
-  context.arc(centre, centre, radius - 0.7, 0, TWO_PI);
-  context.stroke();
   return canvas;
 }
 
@@ -261,7 +248,7 @@ const EYE_ADAPTATION_FRAGMENT_SHADER = `
 `;
 
 function projectDirectionToScreen(direction: Cartesian3, camera: Camera, focalPixels: number): ScreenPoint | null {
-  const forward = Cartesian3.normalize(Cartesian3.negate(camera.directionWC, new Cartesian3()), new Cartesian3());
+  const forward = Cartesian3.normalize(Cartesian3.clone(camera.directionWC, new Cartesian3()), new Cartesian3());
   const depth = Cartesian3.dot(direction, forward);
   if (!(depth > 1e-8)) return null;
   const right = Cartesian3.normalize(Cartesian3.clone(camera.rightWC), new Cartesian3());
@@ -340,7 +327,7 @@ export class CelestialDiscRenderer {
         u_exposure: () => this.eyeExposure,
       },
     }));
-    eyeStage.enabled = false;
+    eyeStage.enabled = true;
     this.eyeAdaptationStage = eyeStage;
 
     this.solarCompositeCanvas = document.createElement('canvas');
@@ -389,46 +376,65 @@ export class CelestialDiscRenderer {
     }
   }
 
+  // PURE_WHITE_SOLAR_DISC_AND_RELIABLE_EYE_ADAPTATION_V3
   update(frame: CelestialDiscFrame): void {
     if (this.destroyed || this.viewer.isDestroyed()) return;
-    if (!(frame.visualDistanceM > 0) || !(frame.sunAngularDiameterDeg > 0) || !(frame.moonAngularDiameterDeg > 0)) {
+    if (!(frame.visualDistanceM > 0) ||
+        !(frame.sunAngularDiameterDeg > 0) || !(frame.moonAngularDiameterDeg > 0)) {
       this.hide();
       return;
     }
 
-    const observerToSun = Cartesian3.subtract(frame.sunEcef, frame.observerPositionEcef, new Cartesian3());
-    const observerToMoon = Cartesian3.subtract(frame.moonEcef, frame.observerPositionEcef, new Cartesian3());
-    const sunDistance = Cartesian3.magnitude(observerToSun);
-    const moonDistance = Cartesian3.magnitude(observerToMoon);
-    if (!(sunDistance > 0 && moonDistance > 0) || !Number.isFinite(sunDistance) || !Number.isFinite(moonDistance)) {
+    // Use the real Cesium camera origin for both apparent directions and
+    // occultation. The drone observer and camera can be at different places;
+    // mixing those origins shifts the lunar silhouette away from the Sun.
+    const cameraToSun = Cartesian3.subtract(frame.sunEcef, frame.cameraPositionEcef, new Cartesian3());
+    const cameraToMoon = Cartesian3.subtract(frame.moonEcef, frame.cameraPositionEcef, new Cartesian3());
+    const cameraSunDistance = Cartesian3.magnitude(cameraToSun);
+    const cameraMoonDistance = Cartesian3.magnitude(cameraToMoon);
+    if (!(cameraSunDistance > 0 && cameraMoonDistance > 0) ||
+        !Number.isFinite(cameraSunDistance) || !Number.isFinite(cameraMoonDistance)) {
       this.hide();
       return;
     }
-    Cartesian3.divideByScalar(observerToSun, sunDistance, observerToSun);
-    Cartesian3.divideByScalar(observerToMoon, moonDistance, observerToMoon);
+    Cartesian3.divideByScalar(cameraToSun, cameraSunDistance, cameraToSun);
+    Cartesian3.divideByScalar(cameraToMoon, cameraMoonDistance, cameraToMoon);
 
-    const sunAngularRadius = frame.sunAngularDiameterDeg * PI / 360;
-    const moonAngularRadius = frame.moonAngularDiameterDeg * PI / 360;
-    const dot = clamp(Cartesian3.dot(observerToSun, observerToMoon), -1, 1);
-    const cross = Cartesian3.cross(observerToSun, observerToMoon, new Cartesian3());
-    const separation = Math.atan2(Cartesian3.magnitude(cross), dot);
+    // Prefer physical DE440 radii and camera distances; the supplied angular
+    // diameters are a fallback for older callers without radii in the frame.
+    const sunRadiusM = Math.max(1, (frame.sunRadiusKm ?? 695_700) * 1000);
+    const moonRadiusM = Math.max(1, (frame.moonRadiusKm ?? 1_737.4) * 1000);
+    const sunAngularRadius = frame.sunRadiusKm
+      ? Math.asin(clamp(sunRadiusM / cameraSunDistance, 0, 0.999999999))
+      : frame.sunAngularDiameterDeg * PI / 360;
+    const moonAngularRadius = frame.moonRadiusKm
+      ? Math.asin(clamp(moonRadiusM / cameraMoonDistance, 0, 0.999999999))
+      : frame.moonAngularDiameterDeg * PI / 360;
+    const separation = Math.atan2(
+      Cartesian3.magnitude(Cartesian3.cross(cameraToSun, cameraToMoon, new Cartesian3())),
+      clamp(Cartesian3.dot(cameraToSun, cameraToMoon), -1, 1),
+    );
     const overlap = circleOverlapArea(sunAngularRadius, moonAngularRadius, separation);
     const coverage = clamp(overlap / (PI * sunAngularRadius * sunAngularRadius), 0, 1);
-    const eclipsing = moonDistance < sunDistance && coverage > 1e-8;
+    // The Moon is a foreground silhouette only when it is actually closer to
+    // the camera and its apparent disc intersects the apparent solar disc.
+    const eclipsing = cameraMoonDistance < cameraSunDistance && coverage > 1e-10;
+    const sunAngularDiameterDeg = sunAngularRadius * 360 / PI;
+    const moonAngularDiameterDeg = moonAngularRadius * 360 / PI;
 
-    const sunPixels = angularDiameterPixels(frame.camera, this.viewer, frame.sunAngularDiameterDeg);
-    const moonPixels = angularDiameterPixels(frame.camera, this.viewer, frame.moonAngularDiameterDeg);
+    const sunPixels = angularDiameterPixels(frame.camera, this.viewer, sunAngularDiameterDeg);
+    const moonPixels = angularDiameterPixels(frame.camera, this.viewer, moonAngularDiameterDeg);
     const sunRadiusPixels = sunPixels * 0.5;
     const moonRadiusPixels = moonPixels * 0.5;
 
     this.sunDisc.position = pointOnRay(
       frame.cameraPositionEcef,
-      observerToSun,
+      cameraToSun,
       frame.visualDistanceM + SOLAR_PROXY_DEPTH_OFFSET_M,
     );
     this.moonDisc.position = pointOnRay(
       frame.cameraPositionEcef,
-      observerToMoon,
+      cameraToMoon,
       frame.visualDistanceM,
     );
     this.sunDisc.width = sunPixels;
@@ -437,10 +443,10 @@ export class CelestialDiscRenderer {
     this.moonDisc.height = moonPixels;
 
     const focalPixels = focalLengthPixels(frame.camera, this.viewer);
-    const sunScreen = projectDirectionToScreen(observerToSun, frame.camera, focalPixels);
-    const moonScreen = projectDirectionToScreen(observerToMoon, frame.camera, focalPixels);
+    const sunScreen = projectDirectionToScreen(cameraToSun, frame.camera, focalPixels);
+    const moonScreen = projectDirectionToScreen(cameraToMoon, frame.camera, focalPixels);
     if (!sunScreen) {
-      this.updateEyeAdaptation(0, false);
+      this.updateEyeAdaptation(0, false, 0, 0);
       this.sunDisc.show = false;
       this.moonDisc.show = false;
       return;
@@ -451,17 +457,22 @@ export class CelestialDiscRenderer {
     const sunOnScreen =
       Math.abs(sunScreen.x) <= viewportWidth * 0.5 + sunRadiusPixels &&
       Math.abs(sunScreen.y) <= viewportHeight * 0.5 + sunRadiusPixels;
-    this.updateEyeAdaptation(sunPixels, sunOnScreen);
+    this.updateEyeAdaptation(sunPixels, sunOnScreen, sunScreen.x, sunScreen.y);
 
     this.sunDisc.show = true;
     if (eclipsing && moonScreen) {
+      // Never show a separately lit Moon over an eclipse. Composite a fully
+      // opaque black lunar circle into the white solar disc and clip it to the
+      // exact solar limb. Force the first composite immediately on entry.
       this.moonDisc.show = false;
       const deltaX = moonScreen.x - sunScreen.x;
       const deltaY = moonScreen.y - sunScreen.y;
       const key = [deltaX, deltaY, moonRadiusPixels, sunRadiusPixels]
         .map((value) => Math.round(value * 8) / 8).join(':');
       const now = performance.now();
-      if (key !== this.lastSolarCompositeKey && now - this.lastSolarCompositeUpdateAt >= 16) {
+      const enteringEclipse = this.lastSolarCompositeKey.length === 0 || this.sunDisc.image === this.sunImageUrl;
+      if (key !== this.lastSolarCompositeKey &&
+          (enteringEclipse || now - this.lastSolarCompositeUpdateAt >= 1000 / 30)) {
         drawSolarWithLunarSilhouette(
           this.solarCompositeContext,
           this.sunCanvas,
@@ -474,6 +485,8 @@ export class CelestialDiscRenderer {
         this.sunDisc.image = this.solarCompositeImageUrl;
         this.lastSolarCompositeKey = key;
         this.lastSolarCompositeUpdateAt = now;
+      } else if (this.sunDisc.image !== this.solarCompositeImageUrl) {
+        this.sunDisc.image = this.solarCompositeImageUrl;
       }
     } else {
       this.moonDisc.show = Boolean(moonScreen);
@@ -481,6 +494,8 @@ export class CelestialDiscRenderer {
       this.lastSolarCompositeKey = '';
     }
 
+    // The Moon's photographic phase is only used outside a solar eclipse.
+    // During any overlap, the Moon remains an opaque black silhouette.
     if (!eclipsing && moonScreen && this.moonImage) {
       const moonToSun = Cartesian3.subtract(frame.sunEcef, frame.moonEcef, new Cartesian3());
       Cartesian3.normalize(moonToSun, moonToSun);
@@ -503,39 +518,53 @@ export class CelestialDiscRenderer {
     this.viewer.scene.requestRender();
   }
 
-  private updateEyeAdaptation(sunDiameterPixels: number, sunVisible: boolean): void {
+  private updateEyeAdaptation(
+    sunDiameterPixels: number,
+    sunVisible: boolean,
+    sunScreenX: number,
+    sunScreenY: number,
+  ): void {
     const now = performance.now();
     const dt = this.lastEyeAdaptationAt > 0
-      ? clamp((now - this.lastEyeAdaptationAt) / 1000, 0, 0.12)
+      ? clamp((now - this.lastEyeAdaptationAt) / 1000, 0, 0.15)
       : 1 / 60;
     this.lastEyeAdaptationAt = now;
 
-    const viewportMin = Math.max(1, Math.min(
-      this.viewer.scene.drawingBufferWidth,
-      this.viewer.scene.drawingBufferHeight,
-    ));
-    const solarScreenFraction = sunVisible
-      ? clamp(sunDiameterPixels / viewportMin, 0, 1.5)
-      : 0;
+    const width = Math.max(1, this.viewer.scene.drawingBufferWidth);
+    const height = Math.max(1, this.viewer.scene.drawingBufferHeight);
+    const viewportMin = Math.max(1, Math.min(width, height));
+    const halfDiagonal = Math.max(1, Math.hypot(width * 0.5, height * 0.5));
+    const centreOffset = sunVisible ? Math.hypot(sunScreenX, sunScreenY) / halfDiagonal : 1;
 
-    // Below ~0.8% of the viewport, keep normal scene exposure. As the user
-    // zooms tightly onto the Sun, smoothly reduce exposure to reveal the
-    // black lunar silhouette and surface contrast instead of a white washout.
-    const adaptationAmount = clamp((solarScreenFraction - 0.008) / 0.42, 0, 1);
-    const targetExposure = 1.0 - 0.88 * Math.pow(adaptationAmount, 0.82);
-    const timeConstant = targetExposure < this.eyeExposure ? 0.22 : 0.95;
+    // Strong, visible adaptation whenever the camera looks toward the Sun.
+    // Apparent size adds more exposure reduction during a tight close-up.
+    const gaze = 1 - clamp((centreOffset - 0.04) / 0.78, 0, 1);
+    const smoothGaze = gaze * gaze * (3 - 2 * gaze);
+    const solarFraction = sunVisible ? sunDiameterPixels / viewportMin : 0;
+    const size = clamp((solarFraction - 0.002) / 0.045, 0, 1);
+    const smoothSize = size * size * (3 - 2 * size);
+    const stimulus = sunVisible ? clamp(smoothGaze * (0.78 + 0.22 * smoothSize), 0, 1) : 0;
+    const targetExposure = 1.0 - 0.78 * stimulus;
+
+    // Adapt quickly to bright direct sunlight and recover more slowly after
+    // looking away, like a simple camera/eye exposure response.
+    const timeConstant = targetExposure < this.eyeExposure ? 0.12 : 1.05;
     const blend = 1 - Math.exp(-dt / timeConstant);
     this.eyeExposure += (targetExposure - this.eyeExposure) * blend;
     if (Math.abs(targetExposure - this.eyeExposure) < 0.001) this.eyeExposure = targetExposure;
 
-    this.eyeAdaptationStage.enabled = this.eyeExposure < 0.999;
+    // Keep the post-process stage enabled at all times. At exposure 1.0 it is
+    // a no-op; this avoids pipeline toggling and makes adaptation immediately
+    // visible on the next render.
+    this.eyeAdaptationStage.enabled = true;
   }
 
   hide(): void {
     if (this.destroyed) return;
-    this.updateEyeAdaptation(0, false);
+    this.updateEyeAdaptation(0, false, 0, 0);
     this.sunDisc.show = false;
     this.moonDisc.show = false;
+    this.viewer.scene.requestRender();
   }
 
   destroy(): void {
