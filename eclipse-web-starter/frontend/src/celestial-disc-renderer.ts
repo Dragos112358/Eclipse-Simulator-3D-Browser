@@ -2,6 +2,7 @@ import {
   BillboardCollection,
   Cartesian3,
   HorizontalOrigin,
+  PostProcessStage,
   VerticalOrigin,
   type Camera,
   type Viewer,
@@ -244,6 +245,21 @@ function pointOnRay(origin: Cartesian3, direction: Cartesian3, distance: number)
 
 type ScreenPoint = { x: number; y: number; depth: number };
 
+// CELESTIAL_EYE_ADAPTATION_V1
+// A scene-wide exposure compensation stage. It dims the rendered scene only
+// when the solar disc occupies a substantial fraction of the camera viewport.
+const EYE_ADAPTATION_FRAGMENT_SHADER = `
+  uniform sampler2D colorTexture;
+  in vec2 v_textureCoordinates;
+  uniform float u_exposure;
+
+  void main() {
+    vec4 sceneColor = texture(colorTexture, v_textureCoordinates);
+    vec3 adaptedColor = sceneColor.rgb * clamp(u_exposure, 0.08, 1.0);
+    out_FragColor = vec4(adaptedColor, sceneColor.a);
+  }
+`;
+
 function projectDirectionToScreen(direction: Cartesian3, camera: Camera, focalPixels: number): ScreenPoint | null {
   const forward = Cartesian3.normalize(Cartesian3.negate(camera.directionWC, new Cartesian3()), new Cartesian3());
   const depth = Cartesian3.dot(direction, forward);
@@ -311,9 +327,22 @@ export class CelestialDiscRenderer {
   private lastMoonPhaseUpdateAt = 0;
   private lastSolarCompositeUpdateAt = 0;
   private destroyed = false;
+  private readonly eyeAdaptationStage: ReturnType<Viewer['scene']['postProcessStages']['add']>;
+  private eyeExposure = 1.0;
+  private lastEyeAdaptationAt = 0;
 
   constructor(viewer: Viewer) {
     this.viewer = viewer;
+    const eyeStage = viewer.scene.postProcessStages.add(new PostProcessStage({
+      name: 'eclipse-simulator-solar-eye-adaptation',
+      fragmentShader: EYE_ADAPTATION_FRAGMENT_SHADER,
+      uniforms: {
+        u_exposure: () => this.eyeExposure,
+      },
+    }));
+    eyeStage.enabled = false;
+    this.eyeAdaptationStage = eyeStage;
+
     this.solarCompositeCanvas = document.createElement('canvas');
     this.solarCompositeCanvas.width = DISC_SIZE;
     this.solarCompositeCanvas.height = DISC_SIZE;
@@ -411,10 +440,18 @@ export class CelestialDiscRenderer {
     const sunScreen = projectDirectionToScreen(observerToSun, frame.camera, focalPixels);
     const moonScreen = projectDirectionToScreen(observerToMoon, frame.camera, focalPixels);
     if (!sunScreen) {
+      this.updateEyeAdaptation(0, false);
       this.sunDisc.show = false;
       this.moonDisc.show = false;
       return;
     }
+
+    const viewportWidth = Math.max(1, this.viewer.scene.drawingBufferWidth);
+    const viewportHeight = Math.max(1, this.viewer.scene.drawingBufferHeight);
+    const sunOnScreen =
+      Math.abs(sunScreen.x) <= viewportWidth * 0.5 + sunRadiusPixels &&
+      Math.abs(sunScreen.y) <= viewportHeight * 0.5 + sunRadiusPixels;
+    this.updateEyeAdaptation(sunPixels, sunOnScreen);
 
     this.sunDisc.show = true;
     if (eclipsing && moonScreen) {
@@ -466,8 +503,37 @@ export class CelestialDiscRenderer {
     this.viewer.scene.requestRender();
   }
 
+  private updateEyeAdaptation(sunDiameterPixels: number, sunVisible: boolean): void {
+    const now = performance.now();
+    const dt = this.lastEyeAdaptationAt > 0
+      ? clamp((now - this.lastEyeAdaptationAt) / 1000, 0, 0.12)
+      : 1 / 60;
+    this.lastEyeAdaptationAt = now;
+
+    const viewportMin = Math.max(1, Math.min(
+      this.viewer.scene.drawingBufferWidth,
+      this.viewer.scene.drawingBufferHeight,
+    ));
+    const solarScreenFraction = sunVisible
+      ? clamp(sunDiameterPixels / viewportMin, 0, 1.5)
+      : 0;
+
+    // Below ~0.8% of the viewport, keep normal scene exposure. As the user
+    // zooms tightly onto the Sun, smoothly reduce exposure to reveal the
+    // black lunar silhouette and surface contrast instead of a white washout.
+    const adaptationAmount = clamp((solarScreenFraction - 0.008) / 0.42, 0, 1);
+    const targetExposure = 1.0 - 0.88 * Math.pow(adaptationAmount, 0.82);
+    const timeConstant = targetExposure < this.eyeExposure ? 0.22 : 0.95;
+    const blend = 1 - Math.exp(-dt / timeConstant);
+    this.eyeExposure += (targetExposure - this.eyeExposure) * blend;
+    if (Math.abs(targetExposure - this.eyeExposure) < 0.001) this.eyeExposure = targetExposure;
+
+    this.eyeAdaptationStage.enabled = this.eyeExposure < 0.999;
+  }
+
   hide(): void {
     if (this.destroyed) return;
+    this.updateEyeAdaptation(0, false);
     this.sunDisc.show = false;
     this.moonDisc.show = false;
   }
@@ -475,6 +541,9 @@ export class CelestialDiscRenderer {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
-    if (!this.viewer.isDestroyed()) this.viewer.scene.primitives.remove(this.collection);
+    if (!this.viewer.isDestroyed()) {
+      this.viewer.scene.primitives.remove(this.collection);
+      this.viewer.scene.postProcessStages.remove(this.eyeAdaptationStage);
+    }
   }
 }

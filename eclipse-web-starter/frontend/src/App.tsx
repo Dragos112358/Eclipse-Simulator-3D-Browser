@@ -3908,7 +3908,8 @@ export default function App() {
           }
         }
 
-        // CELESTIAL_PROXY_CAMERA_ORIGIN_ECEF_V1
+        // CELESTIAL_BODY_LABELS_VISIBLE_V1: Sun and Moon names remain visible above their screen-space discs.
+// CELESTIAL_PROXY_CAMERA_ORIGIN_ECEF_V1
         // The camera is expressed in the fixed local ENU anchor. Convert that
         // current local position explicitly to ECEF instead of relying on the
         // cached positionWC value during the preRender stage.
@@ -4351,7 +4352,7 @@ export default function App() {
               },
               label: {
                 text: name,
-                show: name !== 'Sun' && name !== 'Moon',
+                show: true,
                 font: 'bold 14px sans-serif',
                 fillColor: Color.WHITE,
                 outlineColor: Color.BLACK,
@@ -4377,7 +4378,8 @@ export default function App() {
             entity.ellipsoid.show = new ConstantProperty(false);
           }
           if ((name === 'Sun' || name === 'Moon') && entity.label) {
-            entity.label.show = new ConstantProperty(false);
+            entity.label.show = new ConstantProperty(true);
+            entity.label.disableDepthTestDistance = new ConstantProperty(Number.POSITIVE_INFINITY);
           }
 
           // Restore a missing label once. Do not recreate its Property objects
@@ -4385,7 +4387,7 @@ export default function App() {
           if (!entity.label) {
             const restoredLabel = new LabelGraphics();
             restoredLabel.text = new ConstantProperty(name);
-            restoredLabel.show = new ConstantProperty(name !== 'Sun' && name !== 'Moon');
+            restoredLabel.show = new ConstantProperty(true);
             restoredLabel.font = new ConstantProperty('bold 14px sans-serif');
             restoredLabel.fillColor = new ConstantProperty(Color.WHITE);
             restoredLabel.outlineColor = new ConstantProperty(Color.BLACK);
