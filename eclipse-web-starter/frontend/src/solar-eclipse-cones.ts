@@ -193,9 +193,14 @@ void main(void)
     float antumbraContainmentAA = max(fwidth(antumbraContainmentMargin), 2.0e-7);
     float antumbraMask = smoothstep(-antumbraContainmentAA, antumbraContainmentAA, antumbraContainmentMargin);
 
-    // The penumbra channel owns only the partial-overlap annulus outside the
-    // umbra/antumbra cores, regardless of which individual layers are visible.
-    float penumbraMask = smoothCoverage * (1.0 - umbraMask) * (1.0 - antumbraMask);
+    // SOLAR_SHADOW_SOLID_PENUMBRA_FOOTPRINT_V2
+    // The ground penumbra is a clearly bounded footprint, not a heat-map of
+    // fractional solar coverage. Keep the interior at full selected opacity;
+    // use derivatives only to anti-alias the one-pixel outer/core boundaries.
+    // If a central layer is enabled, reserve its core for that layer's colour.
+    float penumbraMask = outerContactMask;
+    if (u_showUmbra > 0.5) penumbraMask *= (1.0 - umbraMask);
+    if (u_showAntumbra > 0.5) penumbraMask *= (1.0 - antumbraMask);
 
     vec3 shaded = sceneColor.rgb;
     if (u_showPenumbra > 0.5 && u_penumbraColor.a > 0.0) {
@@ -399,22 +404,74 @@ function addConeGeometry(definition: ConeDefinition): ConeMeshData | null {
   const slope = (definition.endRadiusM - definition.startRadiusM) / length;
   const sideRings: ConeMeshVertex[][] = [];
 
+  // SOLAR_SHADOW_FIRST_IMPACT_CLIPPING_V2
+  // Trace each cone generator independently and stop it at its FIRST WGS84
+  // ellipsoid intersection. The previous triangle-only exterior clipping
+  // retained both the near-side and far-side exterior pieces of a generator,
+  // making the translucent cone appear to pass through the Earth and emerge
+  // on the opposite hemisphere.
+  const generatorStarts: Cartesian3[] = [];
+  const generatorEnds: Cartesian3[] = [];
+  const generatorRadials: Cartesian3[] = [];
+
+  for (let angularIndex = 0; angularIndex < angularSegments; angularIndex += 1) {
+    const angle = (angularIndex / angularSegments) * Math.PI * 2;
+    const radial = new Cartesian3(
+      right.x * Math.cos(angle) + up.x * Math.sin(angle),
+      right.y * Math.cos(angle) + up.y * Math.sin(angle),
+      right.z * Math.cos(angle) + up.z * Math.sin(angle),
+    );
+    const rayStart = new Cartesian3(
+      definition.start.x + radial.x * definition.startRadiusM,
+      definition.start.y + radial.y * definition.startRadiusM,
+      definition.start.z + radial.z * definition.startRadiusM,
+    );
+    const theoreticalEnd = new Cartesian3(
+      definition.end.x + radial.x * definition.endRadiusM,
+      definition.end.y + radial.y * definition.endRadiusM,
+      definition.end.z + radial.z * definition.endRadiusM,
+    );
+
+    let clippedEnd = Cartesian3.clone(theoreticalEnd, new Cartesian3());
+    if (definition.clipToEarth) {
+      const ray = Cartesian3.subtract(theoreticalEnd, rayStart, new Cartesian3());
+      const rayLength = Cartesian3.magnitude(ray);
+      if (Number.isFinite(rayLength) && rayLength > 1e-6) {
+        Cartesian3.divideByScalar(ray, rayLength, ray);
+        const firstEarthHit = rayEllipsoidIntersectionDistance(
+          rayStart,
+          ray,
+          UNREAL_EARTH_CLIP_INSET_M,
+        );
+        if (firstEarthHit !== null && firstEarthHit > 0 && firstEarthHit < rayLength) {
+          // Stay a metre outside the inset ellipsoid to avoid numerical
+          // ambiguity at the clipping boundary. The inset itself is inside
+          // WGS84, so the globe depth test covers this tiny safety margin.
+          const stopDistance = Math.max(0, firstEarthHit - 1.0);
+          clippedEnd = new Cartesian3(
+            rayStart.x + ray.x * stopDistance,
+            rayStart.y + ray.y * stopDistance,
+            rayStart.z + ray.z * stopDistance,
+          );
+        }
+      }
+    }
+
+    generatorStarts.push(rayStart);
+    generatorEnds.push(clippedEnd);
+    generatorRadials.push(radial);
+  }
+
+  // Build axial rings between each generator's Moon-side start and its own
+  // first-impact endpoint. A generator that misses the Earth remains intact;
+  // one that intersects can never continue beyond the near-side entry point.
   for (let axialIndex = 0; axialIndex <= axialSegments; axialIndex += 1) {
     const t = axialIndex / axialSegments;
-    const center = new Cartesian3(
-      definition.start.x + axis.x * length * t,
-      definition.start.y + axis.y * length * t,
-      definition.start.z + axis.z * length * t,
-    );
-    const radius = definition.startRadiusM + (definition.endRadiusM - definition.startRadiusM) * t;
     const ring: ConeMeshVertex[] = [];
     for (let angularIndex = 0; angularIndex < angularSegments; angularIndex += 1) {
-      const angle = (angularIndex / angularSegments) * Math.PI * 2;
-      const radial = new Cartesian3(
-        right.x * Math.cos(angle) + up.x * Math.sin(angle),
-        right.y * Math.cos(angle) + up.y * Math.sin(angle),
-        right.z * Math.cos(angle) + up.z * Math.sin(angle),
-      );
+      const rayStart = generatorStarts[angularIndex];
+      const rayEnd = generatorEnds[angularIndex];
+      const radial = generatorRadials[angularIndex];
       const normal = new Cartesian3(
         radial.x - axis.x * slope,
         radial.y - axis.y * slope,
@@ -423,9 +480,9 @@ function addConeGeometry(definition: ConeDefinition): ConeMeshData | null {
       Cartesian3.normalize(normal, normal);
       ring.push({
         position: new Cartesian3(
-          center.x + radial.x * radius,
-          center.y + radial.y * radius,
-          center.z + radial.z * radius,
+          rayStart.x + (rayEnd.x - rayStart.x) * t,
+          rayStart.y + (rayEnd.y - rayStart.y) * t,
+          rayStart.z + (rayEnd.z - rayStart.z) * t,
         ),
         normal,
       });
