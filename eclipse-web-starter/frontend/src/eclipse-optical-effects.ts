@@ -9,10 +9,12 @@ import {
 
 /**
  * REAL_SUN_MOON_TEXTURES_AND_ECLIPSE_OPTICS_V1
+ * REALISTIC_SUN_BRIGHT_BALL_BLACK_MOON_V4
  * Camera-proxy depth keeps the physical Sun behind the Moon during an eclipse.
  * The proxy's radius is scaled by the same factor, so its angular diameter is
  * unchanged. This is only a rendering offset; DE440 positions remain physical.
  */
+// REALISTIC_SUN_MOON_ANGULAR_DISCS_V3
 export const SOLAR_PROXY_DEPTH_OFFSET_M = 250_000;
 
 const PI = Math.PI;
@@ -23,7 +25,6 @@ const BAILEY_EDGE_OFFSET_DEG = 0.28; // Exact angular offset used by the Unreal 
 const DIAMOND_START_COVERAGE = 0.997;   // 99.7%, matching the supplied Unreal logic.
 const BEADS_START_COVERAGE = 0.99925;   // 99.925%, matching the supplied Unreal logic.
 const OPTICAL_EFFECTS_END_COVERAGE = 0.99999;
-const CORONA_START_COVERAGE = 0.998;
 
 type EclipseOpticalUpdate = {
   cameraPositionEcef: Cartesian3;
@@ -270,31 +271,29 @@ export class EclipseOpticalEffects {
       return;
     }
 
-    const cameraToSun = Cartesian3.subtract(input.sunEcef, input.cameraPositionEcef, new Cartesian3());
-    const cameraToMoon = Cartesian3.subtract(input.moonEcef, input.cameraPositionEcef, new Cartesian3());
-    const cameraSunDistance = Cartesian3.magnitude(cameraToSun);
-    const cameraMoonDistance = Cartesian3.magnitude(cameraToMoon);
-    if (!(cameraSunDistance > sunRadiusM && cameraMoonDistance > moonRadiusM)) {
-      this.hide();
-      return;
-    }
-    Cartesian3.divideByScalar(cameraToSun, cameraSunDistance, cameraToSun);
-    Cartesian3.divideByScalar(cameraToMoon, cameraMoonDistance, cameraToMoon);
+    // Reuse the same observer-based DE440 directions as the Sun/Moon discs.
+    // Camera-relative vectors would create a parallax mismatch between the photosphere,
+    // lunar silhouette, Bailey beads and diamond-ring flash.
+    const cameraToSun = Cartesian3.clone(observerToSun, new Cartesian3());
+    const cameraToMoon = Cartesian3.clone(observerToMoon, new Cartesian3());
 
     const sunProxyDistance = input.visualDistanceM + SOLAR_PROXY_DEPTH_OFFSET_M;
-    const sunProxyRadius = Math.tan(Math.asin(clamp(sunRadiusM / cameraSunDistance, 0, 0.999999999))) * sunProxyDistance;
-    const moonProxyRadius = Math.tan(Math.asin(clamp(moonRadiusM / cameraMoonDistance, 0, 0.999999999))) * input.visualDistanceM;
+    const sunProxyRadius = Math.tan(sunAngularRadius) * sunProxyDistance;
+    const moonProxyRadius = Math.tan(moonAngularRadius) * input.visualDistanceM;
     const moonProxyCenter = pointOnProxySphere(input.cameraPositionEcef, cameraToMoon, input.visualDistanceM);
 
     // The totality corona sits behind the Moon so the lunar disc naturally masks
     // its centre through Cesium's depth buffer.
-    const coronaTotalAlpha = isTotality
-      ? 0.96 * clamp((coverage - CORONA_START_COVERAGE) / (1.0 - CORONA_START_COVERAGE), 0, 1)
-      : 0;
+    // REALISTIC_SUN_BRIGHT_BALL_BLACK_MOON_V4: solar corona intentionally disabled.
+    // Keep Bailey's Beads and the Diamond Ring, but do not draw a corona at totality.
+    const coronaTotalAlpha = 0;
     if (coronaTotalAlpha > 0) {
       this.corona.show = true;
-      this.corona.position = pointOnProxySphere(input.cameraPositionEcef, cameraToMoon, sunProxyDistance + moonProxyRadius * 2.1);
-      this.corona.width = Math.max(1, 2 * moonProxyRadius * 1.85);
+      // Place the corona just behind the lunar silhouette but still in front of
+      // the solar photosphere proxy, so the Moon masks the centre and the corona remains visible outside its limb.
+      const coronaDepth = input.visualDistanceM + Math.min(SOLAR_PROXY_DEPTH_OFFSET_M * 0.5, moonProxyRadius * 0.35);
+      this.corona.position = pointOnProxySphere(input.cameraPositionEcef, cameraToMoon, coronaDepth);
+      this.corona.width = Math.max(1, 2 * moonProxyRadius * 2.6);
       this.corona.height = this.corona.width;
       this.corona.color = new Color(1, 1, 1, coronaTotalAlpha);
     } else {

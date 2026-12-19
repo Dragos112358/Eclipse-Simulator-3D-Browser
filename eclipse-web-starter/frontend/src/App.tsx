@@ -36,6 +36,8 @@ import {
 import { calculateCelestialPositions, calculateLocal, calculatePath, type CelestialBodyPosition, type EclipseResult } from './api';
 import { SolarEclipseShadowCones } from './solar-eclipse-cones';
 import { EclipseOpticalEffects, SOLAR_PROXY_DEPTH_OFFSET_M } from './eclipse-optical-effects';
+import { CelestialDiscRenderer } from './celestial-disc-renderer';
+// REALISTIC_SUN_BRIGHT_BALL_BLACK_MOON_V4
 import { SkyGridOverlay, SKY_GRID_SHELL_RADIUS_M } from './sky-grid';
 import { StarFieldOverlay, STAR_FIELD_SHELL_RADIUS_M, parseStarCatalogCsv, parseConstellationCsv, STAR_EXTRA_STORAGE_KEY, CONSTELLATION_EXTRA_STORAGE_KEY, type StarCatalogEntry, type StarConstellationSegment, type StarConstellationGroup } from './star-field';
 import { ConstellationArtOverlay } from './constellation-art';
@@ -1072,6 +1074,7 @@ function EclipseDisc({ result }: { result: EclipseResult }) {
 
 // SOLAR_ECLIPSE_SHADOW_CONES_V1
 // SOLAR_SHADOW_GROUND_PROJECTIONS_AND_STYLE_V1
+// REALISTIC_SUN_MOON_ANGULAR_DISCS_V3
 // REAL_SUN_MOON_TEXTURES_AND_ECLIPSE_OPTICS_V1
 // OVERHEAD_CAMERA_PAN_ZOOM_V1
 // OVERHEAD_CLICK_TERRAIN_FIX_V1
@@ -1129,6 +1132,7 @@ export default function App() {
   // SOLAR_ECLIPSE_SHADOW_CONES_V1
   const solarEclipseShadowRef = useRef<SolarEclipseShadowCones | null>(null);
   const eclipseOpticalEffectsRef = useRef<EclipseOpticalEffects | null>(null);
+  const celestialDiscRendererRef = useRef<CelestialDiscRenderer | null>(null);
   // SOLAR_SHADOW_DISTINCT_UMBRA_PENUMBRA_ANTUMBRA_V1
   const showUmbraConeRef = useRef(false);
   const showPenumbraConeRef = useRef(false);
@@ -2509,6 +2513,7 @@ export default function App() {
         cesiumBuiltinMoon.show = false;
       }
       eclipseOpticalEffectsRef.current = new EclipseOpticalEffects(viewer);
+      celestialDiscRendererRef.current = new CelestialDiscRenderer(viewer);
       // SOLAR_ECLIPSE_SHADOW_CONES_V1 · physical ECEF cone renderer.
       solarEclipseShadowRef.current = new SolarEclipseShadowCones(viewer);
       solarEclipseShadowRef.current.setVisibility(showUmbraConeRef.current, showPenumbraConeRef.current, showAntumbraConeRef.current);
@@ -3915,11 +3920,23 @@ export default function App() {
           cameraModeRef.current,
           overheadCameraHeightRef.current,
         );
+        const celestialObserver = droneStateRef.current;
+        const celestialObserverEcef = celestialObserver
+          ? Cartesian3.fromDegrees(
+              celestialObserver.longitude,
+              celestialObserver.latitude,
+              celestialObserver.altitude,
+              Ellipsoid.WGS84,
+              new Cartesian3(),
+            )
+          : cameraWorldPosition;
 
         for (const [bodyName, targetEcef] of Object.entries(targets)) {
+          // All celestial directions use one common topocentric observer origin.
+          // Using a camera-local proxy position here can distort the Sun/Moon separation.
           const cameraToBody = Cartesian3.subtract(
             targetEcef,
-            cameraWorldPosition,
+            celestialObserverEcef,
             new Cartesian3(),
           );
           const cameraDistance = Cartesian3.magnitude(cameraToBody);
@@ -3944,8 +3961,11 @@ export default function App() {
 
           const bodyData = celestialPositionsRef.current[bodyName];
           if (bodyData) {
-            const physicalRadiusM = bodyData.physical_radius_km * 1000;
-            const angularRadius = Math.asin(clamp(physicalRadiusM / cameraDistance, 0, 0.999999999));
+            // DE440 already supplies the apparent angular diameter for this observer.
+            // Use it directly so the apparent disc cannot grow with camera-anchor errors.
+            const angularRadius = CesiumMath.toRadians(
+              clamp(bodyData.angular_diameter_deg * 0.5, 0, 89.9),
+            );
             const visualRadiusM = Math.max(0.01, Math.tan(angularRadius) * bodyVisualDistance);
             const radiiBuffer = celestialRenderRadiiRef.current[bodyName] ??
               (celestialRenderRadiiRef.current[bodyName] = new Cartesian3());
@@ -3955,15 +3975,24 @@ export default function App() {
           }
         }
 
-        // Update the eclipse optical details from the same frame's physical
-        // DE440 targets and actual observer position. The effects are placed
-        // on the camera proxy sphere, while coverage is computed at the observer.
+        // Textured Sun/Moon discs use DE440 topocentric angular diameters in screen pixels.
+        // Their positions use the same physical ECEF snapshot as the shadow and eclipse calculations.
         const liveObserver = droneStateRef.current;
         if (targets.Sun && targets.Moon && liveObserver) {
           const observerEcef = Cartesian3.fromDegrees(
             liveObserver.longitude, liveObserver.latitude, liveObserver.altitude,
             Ellipsoid.WGS84, new Cartesian3(),
           );
+          celestialDiscRendererRef.current?.update({
+            camera: current.camera,
+            cameraPositionEcef: cameraWorldPosition,
+            observerPositionEcef: observerEcef,
+            sunEcef: targets.Sun,
+            moonEcef: targets.Moon,
+            sunAngularDiameterDeg: celestialPositionsRef.current.Sun?.angular_diameter_deg ?? 0.533,
+            moonAngularDiameterDeg: celestialPositionsRef.current.Moon?.angular_diameter_deg ?? 0.52,
+            visualDistanceM: visualDistance,
+          });
           eclipseOpticalEffectsRef.current?.update({
             cameraPositionEcef: cameraWorldPosition,
             observerPositionEcef: observerEcef,
@@ -3975,6 +4004,7 @@ export default function App() {
             enabled: cameraModeRef.current !== 'overhead',
           });
         } else {
+          celestialDiscRendererRef.current?.hide();
           eclipseOpticalEffectsRef.current?.hide();
         }
 
@@ -4182,6 +4212,8 @@ export default function App() {
       if (clickHandler && !clickHandler.isDestroyed()) clickHandler.destroy();
       if (viewer && onClockTick) viewer.clock.onTick.removeEventListener(onClockTick);
       if (viewer && onSceneRenderError) viewer.scene.renderError.removeEventListener(onSceneRenderError);
+      celestialDiscRendererRef.current?.destroy();
+      celestialDiscRendererRef.current = null;
       eclipseOpticalEffectsRef.current?.destroy();
       eclipseOpticalEffectsRef.current = null;
       solarEclipseShadowRef.current?.destroy();
@@ -4315,9 +4347,11 @@ export default function App() {
                 material,
                 fill: true,
                 outline: false,
+                show: name !== 'Sun' && name !== 'Moon',
               },
               label: {
                 text: name,
+                show: name !== 'Sun' && name !== 'Moon',
                 font: 'bold 14px sans-serif',
                 fillColor: Color.WHITE,
                 outlineColor: Color.BLACK,
@@ -4339,13 +4373,19 @@ export default function App() {
             }
             entity.show = true;
           }
+          if ((name === 'Sun' || name === 'Moon') && entity.ellipsoid) {
+            entity.ellipsoid.show = new ConstantProperty(false);
+          }
+          if ((name === 'Sun' || name === 'Moon') && entity.label) {
+            entity.label.show = new ConstantProperty(false);
+          }
 
           // Restore a missing label once. Do not recreate its Property objects
           // on every ephemeris response.
           if (!entity.label) {
             const restoredLabel = new LabelGraphics();
             restoredLabel.text = new ConstantProperty(name);
-            restoredLabel.show = new ConstantProperty(true);
+            restoredLabel.show = new ConstantProperty(name !== 'Sun' && name !== 'Moon');
             restoredLabel.font = new ConstantProperty('bold 14px sans-serif');
             restoredLabel.fillColor = new ConstantProperty(Color.WHITE);
             restoredLabel.outlineColor = new ConstantProperty(Color.BLACK);
