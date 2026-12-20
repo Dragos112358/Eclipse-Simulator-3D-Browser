@@ -70,7 +70,7 @@ def calculate_celestial_positions(
     latitude: float,
     longitude: float,
     elevation_m: float = 0.0,
-    ephemeris_name: str = "de440.bsp",
+    ephemeris_name: str = "de441.bsp",
 ) -> dict[str, Any]:
     """Return apparent celestial data and seven global ECEF interpolation points.
 

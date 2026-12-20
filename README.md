@@ -185,7 +185,7 @@ For each body, the response includes available observational and geometric prope
 
 The frontend uses these samples to position celestial objects in the scene and interpolate their apparent motion between API updates.
 
-**Reference-frame note:** for Jupiter, Saturn, Uranus and Neptune, the DE440 target names used by this implementation are planetary-system barycentres. The response identifies these using `position_reference`; they should not be mistaken for separate planet-centre SPK solutions.
+**Reference-frame note:** for Jupiter, Saturn, Uranus and Neptune, the DE441 target names used by this implementation are planetary-system barycentres. The response identifies these using `position_reference`; they should not be mistaken for separate planet-centre SPK solutions.
 
 Saturn also includes ring-orientation telemetry derived from the adopted pole model.
 
@@ -308,11 +308,11 @@ The application is split into two independently understandable layers:
 │                    Python 3.11 / FastAPI                      │
 │  ┌─────────────────────┐   ┌────────────────────────────────┐ │
 │  │ Eclipse Engine      │   │ Celestial Positions             │ │
-│  │ Original Server.py  │   │ Skyfield + JPL DE440            │ │
+│  │ Original Server.py  │   │ Skyfield + JPL DE441            │ │
 │  │ safely loaded       │   │ Topocentric apparent positions  │ │
 │  └─────────────────────┘   └────────────────────────────────┘ │
 │  Eclipse Catalogue · City Visibility · Location Search        │
-│  DE440 · finals2000A · catalogue text files                   │
+│  DE441 · finals2000A · catalogue text files                   │
 └───────────────────────────────────────────────────────────────┘
 ```
 
@@ -338,7 +338,7 @@ The backend retains a shared lock around access to Skyfield objects and original
 
 ### Ephemeris
 
-The browser starter is configured for **JPL DE440** by default. The backend's default supported date validation for celestial positions is 1550–2650.
+The browser starter defaults to **JPL DE441** and validates celestial-position requests to -13200–17191 using astronomical year numbering (year 0 = 1 BCE).
 
 The ephemeris file is loaded through Skyfield. The Earth-orientation file `finals2000A.all` is also required by the configured timescale.
 
@@ -370,7 +370,7 @@ Historical and far-future eclipse dates are subject to the underlying catalogue,
 
 ### Planetary-system barycentres
 
-The selected DE440 targets for Jupiter, Saturn, Uranus and Neptune correspond to planetary-system barycentres in this implementation. The API labels those results accordingly. They are useful for the browser's planetary observation scene, but should not be described as separate high-precision planet-centre ephemerides.
+The selected DE441 targets for Jupiter, Saturn, Uranus and Neptune correspond to planetary-system barycentres in this implementation. The API labels those results accordingly. They are useful for the browser's planetary observation scene, but should not be described as separate high-precision planet-centre ephemerides.
 
 ---
 
@@ -387,7 +387,7 @@ The selected DE440 targets for Jupiter, Saturn, Uranus and Neptune correspond to
 | Browser | A modern WebGL-capable browser with support for CesiumJS and required MediaRecorder features. |
 | GPU | A GPU capable of running a real-time CesiumJS 3D scene. |
 | Network | Internet access for Cesium ion terrain/imagery and any browser-loaded remote map resources. |
-| Scientific data | DE440 and `finals2000A.all`; original catalogue/source data for the corresponding features. |
+| Scientific data | DE441 and `finals2000A.all`; original catalogue/source data for the corresponding features. |
 
 ### 1. Clone the repository
 
@@ -505,7 +505,7 @@ The Git repository intentionally does not commit the large ephemeris kernels and
 
 | File | Purpose | Default location |
 |---|---|---|
-| `de440.bsp` | JPL planetary/lunar ephemeris used by the backend | `eclipse-web-starter/data/` |
+| `de441.bsp` | JPL planetary/lunar ephemeris used by the backend | `eclipse-web-starter/data/` |
 | `finals2000A.all` | Earth-orientation parameters used by the Skyfield timescale | `eclipse-web-starter/data/` |
 | `Server.py` | Pinned original astronomy implementation used by the safe loader | `eclipse-web-starter/backend/original/Server.py` |
 | `Eclipse_de_soare.txt` | Original solar eclipse catalogue | `eclipse-web-starter/backend/original/Content/Encoder/` |
@@ -520,7 +520,7 @@ From `eclipse-web-starter/`:
 python scripts/fetch-ephemerides.py --directory ./data
 ```
 
-The script uses Skyfield's loader to download `de440.bsp` and `finals2000A.all`. It reports files that are already present and skips downloading them again.
+The script uses Skyfield's loader to download `de441.bsp` and `finals2000A.all`. It reports files that are already present and skips downloading them again.
 
 The default `.env.example` expects the data directory to be `./data` when starting from the `eclipse-web-starter/` root. For a different location, set `ECLIPSE_DATA_DIR` to the directory containing both files.
 
@@ -569,7 +569,7 @@ The backend reads environment variables at startup.
 | Variable | Default | Description |
 |---|---|---|
 | `ECLIPSE_DATA_DIR` | `./data` | Directory containing the ephemeris and Earth-orientation files. |
-| `ECLIPSE_EPHEMERIS` | `de440.bsp` | Skyfield ephemeris filename. |
+| `ECLIPSE_EPHEMERIS` | `de441.bsp` | Skyfield ephemeris filename. |
 | `ECLIPSE_FINALS_FILE` | `finals2000A.all` | Earth-orientation data filename. |
 | `ECLIPSE_ALLOW_DOWNLOAD` | `0` | Allow the backend to download missing ephemeris files at startup. |
 | `ECLIPSE_ORIGINAL_SERVER` | Backend's `original/Server.py` | Path to the pinned upstream astronomy source. |
@@ -581,7 +581,7 @@ Example backend environment:
 
 ```dotenv
 ECLIPSE_DATA_DIR=./data
-ECLIPSE_EPHEMERIS=de440.bsp
+ECLIPSE_EPHEMERIS=de441.bsp
 ECLIPSE_FINALS_FILE=finals2000A.all
 ECLIPSE_ALLOW_DOWNLOAD=0
 ECLIPSE_ORIGINAL_SERVER=./original/Server.py
@@ -608,7 +608,7 @@ The host data directory must contain:
 
 ```text
 data/
-├── de440.bsp
+├── de441.bsp
 └── finals2000A.all
 ```
 
@@ -725,7 +725,7 @@ The path response is a GeoJSON `FeatureCollection`. When no central path interse
 |---|---|---|
 | `POST` | `/api/v1/celestial/positions` | Return apparent positions and telemetry for the supported celestial bodies. |
 
-The request contains UTC date/time and observer latitude, longitude and elevation. The year is validated against the configured DE440 range (1550–2650).
+The request contains UTC date/time and observer latitude, longitude and elevation. The year is validated against the DE441 range (-13200–17191, astronomical year numbering; year 0 = 1 BCE).
 
 Example:
 
@@ -951,7 +951,7 @@ The browser build does calculate and display a **2D central eclipse path / corri
 
 ### Ephemeris range
 
-The browser starter defaults to DE440 and validates celestial-position requests to **1550–2650**. Do not advertise the browser edition as supporting the full 13,000 BC–17,000 AD desktop Full Edition range without changing the configured kernel, validation rules and data pipeline.
+The browser starter defaults to DE441 and validates celestial-position requests to **-13200–17191**. Do not advertise the browser edition as supporting the full 13,000 BC–17,000 AD desktop Full Edition range without changing the configured kernel, validation rules and data pipeline.
 
 ### Accuracy and interpretation
 
@@ -989,7 +989,7 @@ Check backend readiness:
 curl http://127.0.0.1:8000/health/ready
 ```
 
-A 503 response means the engine did not finish initialisation. Verify that `backend/original/Server.py` exists and matches the pinned Git blob, `ECLIPSE_DATA_DIR` points to a directory containing `de440.bsp`, `finals2000A.all` exists in the same data directory, the backend process has read permission for the files, and the configured filenames match the files staged.
+A 503 response means the engine did not finish initialisation. Verify that `backend/original/Server.py` exists and matches the pinned Git blob, `ECLIPSE_DATA_DIR` points to a directory containing `de441.bsp`, `finals2000A.all` exists in the same data directory, the backend process has read permission for the files, and the configured filenames match the files staged.
 
 Read the backend terminal output for the original startup exception.
 

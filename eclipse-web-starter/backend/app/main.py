@@ -45,8 +45,8 @@ class PathRequest(BaseModel):
 
 
 class CelestialPositionsRequest(BaseModel):
-    # JPL DE440 covers 1550 through 2650; reject dates outside its actual span.
-    year: int = Field(ge=1550, le=2650)
+    # JPL DE441 coverage in astronomical year numbering (year 0 = 1 BCE).
+    year: int = Field(ge=-13200, le=17191)
     month: int = Field(ge=1, le=12)
     day: int = Field(ge=1, le=31)
     hour: int = Field(default=12, ge=0, le=23)

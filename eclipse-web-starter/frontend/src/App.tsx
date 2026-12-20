@@ -248,7 +248,7 @@ const SIMULATOR_CREDITS: SimulatorCreditSection[] = [
     entries: [
       { title: '3D Globe Rendering', details: 'CesiumJS and Cesium ion power the browser edition. The original native desktop edition used Cesium for Unreal.', url: 'https://cesium.com/' },
       { title: 'Astronomical Calculations', details: 'Powered by Skyfield (Brandon Rhodes).', url: 'https://rhodesmill.org/skyfield/' },
-      { title: 'Ephemeris Data', details: 'NASA JPL DE441/DE440 SPICE kernels supplied by NASA NAIF.', url: 'https://naif.jpl.nasa.gov/' },
+      { title: 'Ephemeris Data', details: 'NASA JPL DE441/DE441 SPICE kernels supplied by NASA NAIF.', url: 'https://naif.jpl.nasa.gov/' },
       { title: 'Solar Eclipses Catalog', details: 'Historical eclipse database (13000 BC – 17000 AD) compiled by John Irwin.', url: 'http://www.jir1667.plus.com/eclipse/eclipsecats3/index.html' },
       { title: 'Earth Rotation Data', details: 'finals2000A.all supplied by the International Earth Rotation and Reference Systems Service (IERS).', url: 'https://www.iers.org/IERS/EN/DataProducts/EarthOrientationData/eop.html' },
       { title: 'Background Stars Catalog', details: 'HYG Database by David Nash / Astronexus (CC BY-SA 4.0).', url: 'https://www.astronexus.com/hyg' },
@@ -1575,7 +1575,7 @@ export default function App() {
     if (target === 'Free (None)') {
       setOpticsBodyInfo(null);
       restoreOpticsCamera();
-      setOpticsMessage('Free view selected. Celestial bodies remain placed from DE440.');
+      setOpticsMessage('Free view selected. Celestial bodies remain placed from DE441.');
       return;
     }
     const viewer = viewerRef.current;
@@ -1590,8 +1590,8 @@ export default function App() {
     const body = celestialPositionsRef.current[target];
     setOpticsBodyInfo(body ?? null);
     setOpticsMessage(body
-      ? `Tracking ${target} with the live DE440 apparent position.`
-      : `Tracking ${target}: waiting for the first DE440 position sample…`);
+      ? `Tracking ${target} with the live DE441 apparent position.`
+      : `Tracking ${target}: waiting for the first DE441 position sample…`);
     viewer.scene.requestRender();
   }, [restoreOpticsCamera, saveOpticsCamera]);
 
@@ -1604,11 +1604,11 @@ export default function App() {
     const body = celestialPositionsRef.current[target];
     const viewer = viewerRef.current;
     if (!body || !viewer || viewer.isDestroyed()) {
-      setOpticsError(`No DE440 distance is available for ${target} yet. Wait for the ephemeris update.`);
+      setOpticsError(`No DE441 distance is available for ${target} yet. Wait for the ephemeris update.`);
       return;
     }
     if (!(body.angular_diameter_deg > 0) || !Number.isFinite(body.angular_diameter_deg)) {
-      setOpticsError(`DE440 returned an invalid angular diameter for ${target}.`);
+      setOpticsError(`DE441 returned an invalid angular diameter for ${target}.`);
       return;
     }
     setOpticsError('');
@@ -1623,7 +1623,7 @@ export default function App() {
       : (aspect >= 1 ? 2 * Math.atan(halfTangent * aspect) : 2 * Math.atan(halfTangent));
     setOpticsFovValue(CesiumMath.toDegrees(fovRadians));
     setOpticsMessage(
-      `${target} fitted to ${fit === 'width' ? 'width' : 'height'} using its DE440 topocentric angular diameter (${body.angular_diameter_arcsec.toFixed(3)} arcsec).`,
+      `${target} fitted to ${fit === 'width' ? 'width' : 'height'} using its DE441 topocentric angular diameter (${body.angular_diameter_arcsec.toFixed(3)} arcsec).`,
     );
   }, [setOpticsFovValue]);
 
@@ -1636,7 +1636,7 @@ export default function App() {
   }, [setOpticsTargetState, setOpticsFovValue]);
 
   const closeOptics = useCallback(() => {
-    // The panel is only a control surface. Keep the selected DE440 target locked.
+    // The panel is only a control surface. Keep the selected DE441 target locked.
     opticsOpenRef.current = false;
     setOpticsOpen(false);
     setOpticsMessage('Tracking is still active; closing this panel does not release the target.');
@@ -1653,7 +1653,7 @@ export default function App() {
     const currentTarget = opticsTargetRef.current;
     setOpticsBodyInfo(currentTarget === 'Free (None)' ? null : celestialPositionsRef.current[currentTarget] ?? null);
     setOpticsError('');
-    setOpticsMessage('Live topocentric tracking · DE440 ephemerides · true physical radii and distances.');
+    setOpticsMessage('Live topocentric tracking · DE441 ephemerides · true physical radii and distances.');
     setActiveMainMenuEntry('optics');
     setMainMenuOpen(false);
     const currentFrustum = viewer.camera.frustum;
@@ -3111,7 +3111,7 @@ export default function App() {
       const selectAstronomicalBody = (name: string) => {
         const body = buildAstronomicalTelemetry(name, celestialPositionsRef.current, 0);
         if (!body) {
-          setAstronomicalTelemetryStatus(`Waiting for DE440 ephemeris data for ${name}…`);
+          setAstronomicalTelemetryStatus(`Waiting for DE441 ephemeris data for ${name}…`);
           return;
         }
         astronomicalTelemetryTargetRef.current = name;
@@ -3638,9 +3638,9 @@ export default function App() {
               celestialTargetsEcef[bodyName] = targetEcef;
             }
           }
-          // Freeze this frame's DE440 target positions for the preRender camera + geometry pass.
+          // Freeze this frame's DE441 target positions for the preRender camera + geometry pass.
           celestialFrameTargetsEcefRef.current = celestialTargetsEcef;
-          // Run after DE440 interpolation but before Cesium updates its primitive collection.
+          // Run after DE441 interpolation but before Cesium updates its primitive collection.
           // Never use celestialRenderPositionsRef: those are camera-relative visual proxies.
           solarEclipseShadowRef.current?.update(
             celestialTargetsEcef.Sun,
@@ -3682,7 +3682,7 @@ export default function App() {
             : undefined;
           if (trackedBody) {
             // Keep the camera just above the observer and continuously align it
-            // with the current DE440 topocentric altitude/azimuth of the selected body.
+            // with the current DE441 topocentric altitude/azimuth of the selected body.
             cameraOffsetEnu = new Cartesian3(0, 0, 2.5);
             directionEnu = celestialDirectionsEnu[opticsTargetRef.current]
               ? Cartesian3.clone(celestialDirectionsEnu[opticsTargetRef.current], new Cartesian3())
@@ -3999,7 +3999,7 @@ export default function App() {
 
           const bodyData = celestialPositionsRef.current[bodyName];
           if (bodyData) {
-            // DE440 already supplies the apparent angular diameter for this observer.
+            // DE441 already supplies the apparent angular diameter for this observer.
             // Use it directly so the apparent disc cannot grow with camera-anchor errors.
             const angularRadius = CesiumMath.toRadians(
               clamp(bodyData.angular_diameter_deg * 0.5, 0, 89.9),
@@ -4013,7 +4013,7 @@ export default function App() {
           }
         }
 
-        // Textured Sun/Moon discs use DE440 topocentric angular diameters in screen pixels.
+        // Textured Sun/Moon discs use DE441 topocentric angular diameters in screen pixels.
         // Their positions use the same physical ECEF snapshot as the shadow and eclipse calculations.
         const liveObserver = droneStateRef.current;
         if (targets.Sun && targets.Moon && liveObserver) {
@@ -4324,7 +4324,7 @@ export default function App() {
         if (!active || viewerRef.current !== currentViewer || currentViewer.isDestroyed()) return;
         // A time jump (including the start of a timelapse) can overtake an older
         // network request. Do not let an out-of-window response replace a newer
-        // DE440 sample and pin celestial bodies at the interpolation clamp.
+        // DE441 sample and pin celestial bodies at the interpolation clamp.
         const responseClockOffset = JulianDate.secondsDifference(currentViewer.clock.currentTime, ephemerisSampleTime);
         if (Math.abs(responseClockOffset) > CELESTIAL_ECEF_MAX_OFFSET_SECONDS) {
           scheduleNext(0);
@@ -4382,7 +4382,7 @@ export default function App() {
           if (!entity) {
             entity = currentViewer.entities.add({
               id: entityId,
-              name: `DE440 ${name}`,
+              name: `DE441 ${name}`,
               position: makeLiveCelestialPositionProperty(celestialRenderPositionsRef.current, name),
               show: true,
               ellipsoid: {
@@ -4517,7 +4517,7 @@ export default function App() {
           if (!ringEntity) {
             ringEntity = currentViewer.entities.add({
               id: ringId,
-              name: 'Saturn rings · DE440 orientation',
+              name: 'Saturn rings · DE441 orientation',
               position: makeLiveCelestialPositionProperty(celestialRenderPositionsRef.current, 'SaturnRings'),
               show: true,
               billboard: {
@@ -4560,19 +4560,19 @@ export default function App() {
         }
         currentViewer.scene.requestRender();
         const clockRate = Math.abs(currentViewer.clock.multiplier);
-        // Maximum two DE440 requests per second; the frame loop interpolates local ECEF samples.
+        // Maximum two DE441 requests per second; the frame loop interpolates local ECEF samples.
         const requestIntervalMs = clockRate > 0
           ? clamp(500_000 / clockRate, 500, 2000)
           : 2000;
         scheduleNext(Math.max(0, requestIntervalMs - (performance.now() - requestStartedAt)));
       } catch (requestError) {
         if (active) {
-          console.warn('[DE440] Celestial position update failed:', requestError);
+          console.warn('[DE441] Celestial position update failed:', requestError);
           // Keep the last valid ECEF sample visible during a transient request
           // failure. It is bounded to the interpolation window and replaced as
-          // soon as the next successful DE440 sample arrives.
+          // soon as the next successful DE441 sample arrives.
           if (opticsTargetRef.current !== 'Free (None)') {
-            setOpticsError(`DE440 update failed: ${errorMessage(requestError)}`);
+            setOpticsError(`DE441 update failed: ${errorMessage(requestError)}`);
           }
           scheduleNext(2000);
         }
@@ -4770,7 +4770,7 @@ export default function App() {
     state.altitude = groundFallback + retainedReferenceOffset;
 
     // Point the observation camera at the eclipsed body. For lunar events,
-    // use the same DE440 topocentric solution as the live celestial engine.
+    // use the same DE441 topocentric solution as the live celestial engine.
     orbitalMotionRef.current = null;
     cameraModeRef.current = 'ground';
     setCameraMode('ground');
@@ -4782,7 +4782,7 @@ export default function App() {
         DRONE_LOOK_PITCH_MIN_RAD,
         DRONE_LOOK_PITCH_MAX_RAD,
       );
-    } else if (event.year >= 1550 && event.year <= 2650) {
+    } else if (event.year >= -13200 && event.year <= 17191) {
       void calculateCelestialPositions({
         year: event.year,
         month: event.month,
@@ -5144,7 +5144,7 @@ export default function App() {
       if (mode === 'timelapse') {
         const observer = droneStateRef.current;
         if (!observer || !stopTime) throw new Error('The observer position is not available for the timelapse.');
-        // Prime DE440 at the exact first UTC frame. The normal live refresh loop
+        // Prime DE441 at the exact first UTC frame. The normal live refresh loop
         // then continues updating the five-point ECEF interpolation while time runs.
         const exactSample = await calculateCelestialPositions({
           year: startTime.getUTCFullYear(),
@@ -6061,12 +6061,12 @@ export default function App() {
           <div><span>LONGITUDE</span><strong>{formatCoordinate(droneTelemetry.longitude)}</strong></div>
           <div className="hud-wide"><span>OBSERVER LOCATION</span><strong>{formatCoordinate(droneTelemetry.latitude, true)} · {formatCoordinate(droneTelemetry.longitude)}</strong></div>
         </div>
-        <div className="hud-section-title">ASTRONOMICAL TELEMETRY · DE440</div>
+        <div className="hud-section-title">ASTRONOMICAL TELEMETRY · DE441</div>
         <div className="hud-grid">
           <div><span>SUN DISTANCE</span><strong>{typeof hudSunDistanceKm === 'number' ? formatAstronomicalDistance(hudSunDistanceKm) : '—'}</strong></div>
           <div><span>MOON DISTANCE</span><strong>{typeof hudMoonDistanceKm === 'number' ? formatAstronomicalDistance(hudMoonDistanceKm) : '—'}</strong></div>
           <div><span>SUN COVERAGE</span><strong>{hudSolarDisc ? `${hudSolarDisc.coveragePercent.toFixed(4)}%` : '—'}</strong></div>
-          <div><span>ECLIPSE STATUS</span><strong>{hudSolarDisc?.status ?? 'WAITING FOR DE440'}</strong></div>
+          <div><span>ECLIPSE STATUS</span><strong>{hudSolarDisc?.status ?? 'WAITING FOR DE441'}</strong></div>
         </div>
         <div className="hud-eclipse-status">
           <span>OBSERVER TIME REFERENCE</span>
@@ -6143,7 +6143,7 @@ export default function App() {
                 <div><span>Solar Elongation</span><strong>{astronomicalTelemetryBody.elongationDeg.toFixed(1)}°</strong></div>
                 <div><span>Physical Radius</span><strong>{astronomicalTelemetryBody.radiusKm.toLocaleString()} km</strong></div>
               </div>
-              <footer className="astronomical-telemetry-footnote">APPARENT TOPOCENTRIC POSITION · JPL DE440</footer>
+              <footer className="astronomical-telemetry-footnote">APPARENT TOPOCENTRIC POSITION · JPL DE441</footer>
             </>
           ) : (
             <div className="astronomical-telemetry-empty">
@@ -6160,7 +6160,7 @@ export default function App() {
         <aside className="astronomical-telemetry-panel solar-shadow-panel" role="dialog" aria-label="Overlays and telemetry">
           <header className="astronomical-telemetry-header">
             <div>
-              <span className="astronomical-telemetry-kicker">GLOBAL ECLIPSE GEOMETRY · JPL DE440</span>
+              <span className="astronomical-telemetry-kicker">GLOBAL ECLIPSE GEOMETRY · JPL DE441</span>
               <h2>OVERLAYS &amp; VISUALS</h2>
             </div>
             <button type="button" className="astronomical-telemetry-close" onClick={() => setOverlaysPanelOpen(false)} aria-label="Close overlays">×</button>
@@ -6446,7 +6446,7 @@ export default function App() {
             }}/>
           </label>
           <div className="solar-shadow-note">
-            Umbra, antumbra and penumbra have separate visibility and appearance controls. The 2D shader classifies the local visible surface from the apparent Sun/Moon discs, while the 3D cones use the physical DE440 ECEF geometry.
+            Umbra, antumbra and penumbra have separate visibility and appearance controls. The 2D shader classifies the local visible surface from the apparent Sun/Moon discs, while the 3D cones use the physical DE441 ECEF geometry.
           </div>
         </aside>
       )}
@@ -6477,7 +6477,7 @@ export default function App() {
                 <option value="Uranus">Uranus</option>
                 <option value="Neptune">Neptune</option>
               </select>
-              <p className="optics-hint">Sun, Moon and planets are positioned from the DE440 apparent ephemeris. Spheres use their physical radii and observer-relative distances.</p>
+              <p className="optics-hint">Sun, Moon and planets are positioned from the DE441 apparent ephemeris. Spheres use their physical radii and observer-relative distances.</p>
               {opticsBodyInfo && opticsBodyInfo.name === opticsTarget && (
                 <p className="optics-hint">
                   {opticsBodyInfo.above_horizon ? 'ABOVE HORIZON' : 'BELOW HORIZON'} · DISTANCE {opticsBodyInfo.distance_km >= 1e9
@@ -6485,7 +6485,7 @@ export default function App() {
                     : opticsBodyInfo.distance_km >= 1e6
                       ? `${(opticsBodyInfo.distance_km / 1e6).toFixed(3)} million km`
                       : `${Math.round(opticsBodyInfo.distance_km).toLocaleString()} km`}
-                  {opticsBodyInfo.position_reference === 'planetary_system_barycenter' ? ' · DE440 SYSTEM BARYCENTRE' : ' · BODY CENTRE'}
+                  {opticsBodyInfo.position_reference === 'planetary_system_barycenter' ? ' · DE441 SYSTEM BARYCENTRE' : ' · BODY CENTRE'}
                   · DIAMETER {opticsBodyInfo.angular_diameter_arcsec >= 3600
                     ? `${opticsBodyInfo.angular_diameter_deg.toFixed(4)}°`
                     : `${opticsBodyInfo.angular_diameter_arcsec.toFixed(3)} arcsec`}
@@ -6511,7 +6511,7 @@ export default function App() {
             {opticsMessage && <div className="optics-message" role="status">{opticsMessage}</div>}
             {opticsError && <div className="optics-error" role="alert">{opticsError}</div>}
           </div>
-          <footer className="optics-footer"><span>SKYFIELD · DE440 · TRUE DISTANCE / RADIUS</span><button type="button" onClick={closeOptics}>CLOSE</button></footer>
+          <footer className="optics-footer"><span>SKYFIELD · DE441 · TRUE DISTANCE / RADIUS</span><button type="button" onClick={closeOptics}>CLOSE</button></footer>
         </aside>
       )}
 

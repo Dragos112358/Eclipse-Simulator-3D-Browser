@@ -23,7 +23,7 @@ def get_settings() -> Settings:
     )
     return Settings(
         data_dir=data_dir,
-        ephemeris=os.getenv("ECLIPSE_EPHEMERIS", "de440.bsp"),
+        ephemeris=os.getenv("ECLIPSE_EPHEMERIS", "de441.bsp"),
         finals_file=os.getenv("ECLIPSE_FINALS_FILE", "finals2000A.all"),
         allow_ephemeris_download=os.getenv("ECLIPSE_ALLOW_DOWNLOAD", "0").lower() in {"1", "true", "yes"},
         cors_origins=origins,

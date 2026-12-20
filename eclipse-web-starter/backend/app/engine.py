@@ -34,7 +34,7 @@ class EclipseEngine:
         self._lock = threading.RLock()
         self.ready = False
         self.data_dir: Path | None = None
-        self.ephemeris_name = "de440.bsp"
+        self.ephemeris_name = "de441.bsp"
 
     @staticmethod
     def _safe_original_module(source: str, filename: str) -> ModuleType:
