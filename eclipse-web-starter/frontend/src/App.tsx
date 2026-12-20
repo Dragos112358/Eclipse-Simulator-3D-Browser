@@ -37,6 +37,8 @@ import { calculateCelestialPositions, calculateLocal, calculatePath, type Celest
 import { SolarEclipseShadowCones } from './solar-eclipse-cones';
 import { EclipseOpticalEffects, SOLAR_PROXY_DEPTH_OFFSET_M } from './eclipse-optical-effects';
 import { CelestialDiscRenderer } from './celestial-disc-renderer';
+import { WeatherSystem, DEFAULT_WEATHER_SETTINGS, WEATHER_GROUND_VIEW_MAX_AGL_M, type WeatherSettings } from './weather-system';
+import { WeatherPanel } from './components/weather/WeatherPanel';
 // REALISTIC_SUN_BRIGHT_BALL_BLACK_MOON_V4
 import { SkyGridOverlay, SKY_GRID_SHELL_RADIUS_M } from './sky-grid';
 import { StarFieldOverlay, STAR_FIELD_SHELL_RADIUS_M, parseStarCatalogCsv, parseConstellationCsv, STAR_EXTRA_STORAGE_KEY, CONSTELLATION_EXTRA_STORAGE_KEY, type StarCatalogEntry, type StarConstellationSegment, type StarConstellationGroup } from './star-field';
@@ -1133,6 +1135,8 @@ export default function App() {
   const solarEclipseShadowRef = useRef<SolarEclipseShadowCones | null>(null);
   const eclipseOpticalEffectsRef = useRef<EclipseOpticalEffects | null>(null);
   const celestialDiscRendererRef = useRef<CelestialDiscRenderer | null>(null);
+  // WEATHER_PANEL_VOLUMETRIC_CLOUDS_V1
+  const weatherSystemRef = useRef<WeatherSystem | null>(null);
   // SOLAR_SHADOW_DISTINCT_UMBRA_PENUMBRA_ANTUMBRA_V1
   const showUmbraConeRef = useRef(false);
   const showPenumbraConeRef = useRef(false);
@@ -1177,6 +1181,9 @@ export default function App() {
   const [cameraMode, setCameraMode] = useState<CameraMode>('ground');
   const [cameraPerspectivesOpen, setCameraPerspectivesOpen] = useState(false);
   const [playing, setPlaying] = useState(false);
+  // WEATHER_PANEL_VOLUMETRIC_CLOUDS_V1
+  const [weatherOpen, setWeatherOpen] = useState(false);
+  const [weatherSettings, setWeatherSettings] = useState<WeatherSettings>(() => ({ ...DEFAULT_WEATHER_SETTINGS }));
   const [eclipsePanelOpen, setEclipsePanelOpen] = useState(false);
   const [eclipseCalculatorOpen, setEclipseCalculatorOpen] = useState(false);
   const [mainMenuOpen, setMainMenuOpen] = useState(false);
@@ -1934,6 +1941,7 @@ export default function App() {
   const selectMainMenuEntry = useCallback((entry: MainMenuEntry) => {
     setActiveMainMenuEntry(entry.id);
     setMainMenuOpen(false);
+    if (entry.id !== 'weather') setWeatherOpen(false);
     if (entry.id === 'overlays') {
       setOverlaysPanelOpen(true);
       setEclipsePanelOpen(false);
@@ -1952,6 +1960,28 @@ export default function App() {
       setAstronomicalTelemetryOpen(false);
       return;
     }
+    if (entry.id === 'weather') {
+      setWeatherOpen(true);
+      setEclipsePanelOpen(false);
+      setEclipseCalculatorOpen(false);
+      setLocationPlacementOpen(false);
+      setTimeControlOpen(false);
+      setOpticsOpen(false);
+      opticsOpenRef.current = false;
+      setLocalCircumstancesOpen(false);
+      setVideoExportOpen(false);
+      setCameraPerspectivesOpen(false);
+      setEclipsePathOpen(false);
+      setSettingsOpen(false);
+      setSettingsCreditsOpen(false);
+      setSettingsLocationPickerOpen(false);
+      setBookmarksOpen(false);
+      astronomicalTelemetryOpenRef.current = false;
+      setAstronomicalTelemetryOpen(false);
+      setHelpSearchOpen(false);
+      return;
+    }
+
     setOverlaysPanelOpen(false);
     // LOCATION_PLACEMENT_MENU_FIX_V1
     // Reuse the already implemented LocationPlacement component and handler.
@@ -2513,6 +2543,9 @@ export default function App() {
         cesiumBuiltinMoon.show = false;
       }
       eclipseOpticalEffectsRef.current = new EclipseOpticalEffects(viewer);
+      // WEATHER_PANEL_VOLUMETRIC_CLOUDS_V1: independent post-process weather layer.
+      weatherSystemRef.current = new WeatherSystem(viewer);
+      weatherSystemRef.current.setSettings(weatherSettings);
       celestialDiscRendererRef.current = new CelestialDiscRenderer(viewer);
       // SOLAR_ECLIPSE_SHADOW_CONES_V1 · physical ECEF cone renderer.
       solarEclipseShadowRef.current = new SolarEclipseShadowCones(viewer);
@@ -3834,6 +3867,10 @@ export default function App() {
         }
         const current = activeViewer();
         if (!current) return;
+        const weatherGroundViewEnabled =
+          (cameraModeRef.current === 'ground' || cameraModeRef.current === 'fpv') &&
+          droneAltitudeOffsetRef.current <= WEATHER_GROUND_VIEW_MAX_AGL_M;
+        weatherSystemRef.current?.setViewContext(weatherGroundViewEnabled);
         const targets = celestialFrameTargetsEcefRef.current;
         if (Object.keys(targets).length === 0) return;
 
@@ -4220,6 +4257,8 @@ export default function App() {
       celestialDiscRendererRef.current = null;
       eclipseOpticalEffectsRef.current?.destroy();
       eclipseOpticalEffectsRef.current = null;
+      weatherSystemRef.current?.destroy();
+      weatherSystemRef.current = null;
       solarEclipseShadowRef.current?.destroy();
       solarEclipseShadowRef.current = null;
       skyGridOverlayRef.current?.destroy();
@@ -5604,6 +5643,21 @@ export default function App() {
             <span className="tool-icon">◉</span>
             <span className="tool-caption">CAMERAS</span>
           </button>
+          <button
+            type="button"
+            className={`tool-button weather-tool-button ${weatherOpen ? 'selected' : ''}`}
+            onClick={() => { setWeatherOpen((value) => !value); setMainMenuOpen(false); }}
+            aria-expanded={weatherOpen}
+            title="Adjust volumetric clouds, height fog and precipitation"
+          >
+            <span className="tool-icon" aria-hidden="true">
+              <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M8.2 23.5h15a5.1 5.1 0 0 0 .2-10.2A7.6 7.6 0 0 0 9 11.8a5.9 5.9 0 0 0-.8 11.7Z"/>
+                <path d="M11 27l-1 2M17 27l-1 2M23 27l-1 2" opacity=".8"/>
+              </svg>
+            </span>
+            <span className="tool-caption">WEATHER</span>
+          </button>
 </nav>
       </div>
       {mainMenuOpen && (
@@ -5628,6 +5682,22 @@ export default function App() {
       )}
 
       
+      {weatherOpen && (
+        <WeatherPanel
+          settings={weatherSettings}
+          onChange={(nextSettings) => {
+            setWeatherSettings(nextSettings);
+            weatherSystemRef.current?.setSettings(nextSettings);
+          }}
+          onReset={() => {
+            const defaults = { ...DEFAULT_WEATHER_SETTINGS };
+            setWeatherSettings(defaults);
+            weatherSystemRef.current?.setSettings(defaults);
+          }}
+          onClose={() => setWeatherOpen(false)}
+        />
+      )}
+
       {helpSearchOpen && (
         <HelpSearch onClose={() => setHelpSearchOpen(false)} onNavigate={navigateFromHelp} />
       )}
@@ -6783,3 +6853,5 @@ export default function App() {
     </main>
   );
 }
+
+// WEATHER_GROUND_VIEW_ONLY_V2

@@ -88,7 +88,7 @@ void main() {
         vec2 moonDelta = v_textureCoordinates - moonCenter;
         moonDelta.x *= viewportAspect;
         float moonDistance = length(moonDelta);
-        moonMask = 1.0 - smoothstep(moonRadius * 0.985, moonRadius * 1.04, moonDistance);
+        moonMask = 1.0 - smoothstep(moonRadius * 0.998, moonRadius * 1.002, moonDistance); // MOON_MASK_FEATHER_TIGHT_V1
     }
 
     // Preserve bright stars, the corona and the remaining solar optical highlights.
@@ -505,8 +505,8 @@ export class EclipseOpticalEffects {
     // Use the user's photographed corona as a transparent annulus. Its outer
     // edge is 1.40 lunar radii: only 20% of the Moon's diameter extends beyond
     // each limb. The centre is transparent so the foreground Moon stays black.
-    //const coronaTotalAlpha = isTotality ? 1 : 0;
-    const coronaTotalAlpha = 0;
+    const coronaTotalAlpha = isTotality ? 1 : 0;
+    //const coronaTotalAlpha = 0;
     if (coronaTotalAlpha > 0) {
       this.corona.show = true;
       const coronaDepth = input.visualDistanceM + Math.min(
