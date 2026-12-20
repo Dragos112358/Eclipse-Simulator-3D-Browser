@@ -184,7 +184,7 @@ function projectLitMoonDisc(
       // The unlit hemisphere is transparent in normal sky view, not painted black.
       const diffuse = nx * lx + ny * ly + nz * lz;
       const index = (py * DISC_SIZE + px) * 4;
-      const terminatorAlpha = clamp((diffuse + 0.008) / 0.016, 0, 1);
+      const terminatorAlpha = clamp(diffuse / 0.008, 0, 1); // LUNAR_TERMINATOR_ALPHA_NO_GREY_RIM_V1
       if (terminatorAlpha <= 0) {
         pixels[index + 3] = 0;
         continue;

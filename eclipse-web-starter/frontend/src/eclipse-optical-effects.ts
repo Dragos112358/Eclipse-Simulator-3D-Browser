@@ -33,8 +33,8 @@ const BEADS_START_COVERAGE = 0.99925;   // 99.925%, matching the supplied Unreal
 const OPTICAL_EFFECTS_END_COVERAGE = 0.99999;
 // The outer coronal streamers extend to 1.85 apparent solar radii.
 const CORONA_TEXTURE_URL = "/textures/eclipse-corona-unreal-mask-v3.png"; // CORONA_CAMERA_VISIBILITY_AND_LUMINANCE_MASK_V3_1
-const CORONA_BILLBOARD_RADIUS_IN_MOON_RADII = 2.50; // bright corona edge maps to ~1.30 lunar radii; faint streamers fade beyond.
-const CORONA_BILLBOARD_HORIZONTAL_EXPANSION = 1.35; // CORONA_HORIZONTAL_SPREAD_V3
+const CORONA_BILLBOARD_RADIUS_IN_MOON_RADII = 1.80; // bright corona edge maps to ~1.30 lunar radii; faint streamers fade beyond.
+const CORONA_BILLBOARD_HORIZONTAL_EXPANSION = 1.8; // CORONA_HORIZONTAL_SPREAD_V3
 
 
 // A depth-masked dusk gradient sampled from the user's eclipse reference.
@@ -505,7 +505,8 @@ export class EclipseOpticalEffects {
     // Use the user's photographed corona as a transparent annulus. Its outer
     // edge is 1.40 lunar radii: only 20% of the Moon's diameter extends beyond
     // each limb. The centre is transparent so the foreground Moon stays black.
-    const coronaTotalAlpha = isTotality ? 1 : 0;
+    //const coronaTotalAlpha = isTotality ? 1 : 0;
+    const coronaTotalAlpha = 0;
     if (coronaTotalAlpha > 0) {
       this.corona.show = true;
       const coronaDepth = input.visualDistanceM + Math.min(
