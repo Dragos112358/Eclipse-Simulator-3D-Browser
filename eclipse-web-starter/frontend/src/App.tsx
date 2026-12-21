@@ -14,6 +14,7 @@ import {
   ConstantPositionProperty,
   ConstantProperty,
   Ellipsoid,
+  EllipsoidGraphics,
   GeoJsonDataSource,
   HeadingPitchRoll,
   Ion,
@@ -1260,8 +1261,65 @@ export default function App() {
   // invalidate static ellipsoid batches and can flash/re-upload textures.
   const celestialRenderPositionsRef = useRef<Record<string, Cartesian3>>({});
   const celestialRenderRadiiRef = useRef<Record<string, Cartesian3>>({});
+  // PLANET_TEXTURE_HTMLIMAGE_BINDING_V1
+  // Retain decoded image elements and stable Cesium materials for each planet.
+  const planetTextureImagesRef = useRef<Record<string, HTMLImageElement>>({});
+  const planetTextureMaterialsRef = useRef<Record<string, ImageMaterialProperty>>({});
+  const planetTextureDiagnosticsStartedRef = useRef(false);
   // CELESTIAL_SINGLE_RENDER_WRITER_V5 · one frame snapshot for camera aim and body geometry.
   const celestialFrameTargetsEcefRef = useRef<Record<string, Cartesian3>>({});
+
+  // PLANET_TEXTURE_HTMLIMAGE_LOADER_V1
+  // Use one decoded HTMLImageElement both for diagnostics and for Cesium's
+  // ImageMaterialProperty; do not make Cesium perform a separate URL load.
+  useEffect(() => {
+    if (planetTextureDiagnosticsStartedRef.current) return;
+    planetTextureDiagnosticsStartedRef.current = true;
+
+    for (const [bodyName, textureUrl] of Object.entries(PLANET_TEXTURES)) {
+      const image = new Image();
+      image.decoding = 'async';
+      image.crossOrigin = 'anonymous';
+      image.onload = () => {
+        if (!image.naturalWidth || !image.naturalHeight) {
+          console.error(`[Planet textures] ${bodyName}: decoded image has zero dimensions.`);
+          return;
+        }
+
+        planetTextureImagesRef.current[bodyName] = image;
+        const material = new ImageMaterialProperty({
+          image,
+          repeat: new Cartesian2(1, 1),
+          color: Color.WHITE,
+          transparent: false,
+        });
+        planetTextureMaterialsRef.current[bodyName] = material;
+
+        const currentViewer = viewerRef.current;
+        const entity = currentViewer?.entities.getById(`celestial-${bodyName.toLowerCase()}`);
+        // PLANET_TEXTURE_VIEWER_NULL_GUARD_V1
+        if (currentViewer && !currentViewer.isDestroyed() && entity?.ellipsoid) {
+          // PLANET_TEXTURE_HTMLIMAGE_ASSIGN_V1
+          entity.ellipsoid.material = material;
+          currentViewer.scene.requestRender();
+          console.info(
+            `[Planet textures] ${bodyName}: decoded ${image.naturalWidth}x${image.naturalHeight}; Cesium ImageMaterialProperty assigned to existing entity.`,
+          );
+        } else {
+          console.info(
+            `[Planet textures] ${bodyName}: decoded ${image.naturalWidth}x${image.naturalHeight}; cached for entity creation.`,
+          );
+        }
+      };
+      image.onerror = () => {
+        console.error(
+          `[Planet textures] ${bodyName}: FAILED to decode ${textureUrl}. Check the image file and public path.`,
+        );
+      };
+      image.src = textureUrl;
+    }
+  }, []);
+
   // SOLAR_ECLIPSE_SHADOW_CONES_V1
   const solarEclipseShadowRef = useRef<SolarEclipseShadowCones | null>(null);
   const eclipseOpticalEffectsRef = useRef<EclipseOpticalEffects | null>(null);
@@ -4589,8 +4647,26 @@ export default function App() {
             if (!(entity.position instanceof CallbackPositionProperty)) {
               entity.position = makeLiveCelestialPositionProperty(celestialRenderPositionsRef.current, name);
             }
-            if (entity.ellipsoid && !(entity.ellipsoid.radii instanceof CallbackProperty)) {
-              entity.ellipsoid.radii = makeLiveCelestialRadiiProperty(celestialRenderRadiiRef.current, name);
+            if (entity.ellipsoid) {
+              if (!(entity.ellipsoid.radii instanceof CallbackProperty)) {
+                entity.ellipsoid.radii = makeLiveCelestialRadiiProperty(celestialRenderRadiiRef.current, name);
+              }
+              // PLANET_TEXTURE_EXISTING_ENTITY_MATERIAL_REFRESH_V1
+              // The old code only set material on creation, leaving already-existing
+              // white/color-only spheres unchanged after a texture install or HMR.
+              if (entity.ellipsoid.material !== material) {
+                entity.ellipsoid.material = material;
+              }
+            } else {
+              // Restore the textured ellipsoid if an older hot-reloaded entity lost it.
+              // PLANET_TEXTURE_ELLIPSOID_GRAPHICS_TYPES_V1
+              entity.ellipsoid = new EllipsoidGraphics({
+                radii: makeLiveCelestialRadiiProperty(celestialRenderRadiiRef.current, name),
+                material,
+                fill: true,
+                outline: false,
+                show: name !== 'Sun' && name !== 'Moon',
+              });
             }
             entity.show = true;
           }
