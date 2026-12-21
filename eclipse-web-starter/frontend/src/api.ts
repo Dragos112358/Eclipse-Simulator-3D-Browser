@@ -52,7 +52,21 @@ async function postJson<T>(path: string, payload: unknown): Promise<T> {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
   });
   const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body.detail || `API request failed (${response.status})`);
+  if (!response.ok) {
+    const detail = body.detail;
+    const detailText = typeof detail === 'string'
+      ? detail
+      : Array.isArray(detail)
+        ? detail.map((item: unknown) => {
+            if (typeof item === 'string') return item;
+            if (item && typeof item === 'object' && 'msg' in item) return String((item as { msg: unknown }).msg);
+            return JSON.stringify(item);
+          }).join('; ')
+        : detail && typeof detail === 'object'
+          ? JSON.stringify(detail)
+          : `API request failed (${response.status})`;
+    throw new Error(detailText || `API request failed (${response.status})`);
+  }
   return body as T;
 }
 

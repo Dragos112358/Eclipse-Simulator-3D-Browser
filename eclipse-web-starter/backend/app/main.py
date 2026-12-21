@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import os
+import re
 from functools import lru_cache
 from contextlib import asynccontextmanager
 from datetime import date
@@ -26,7 +27,7 @@ city_visibility = CityVisibilityService(calculation_lock=engine._lock)
 
 
 class EclipseRequest(BaseModel):
-    date: date
+    date: str = Field(min_length=10, max_length=13)
     latitude: float = Field(ge=-90, le=90)
     longitude: float = Field(ge=-180, le=180)
     elevation_m: float = Field(default=0.0, ge=-500, le=10000)
@@ -37,11 +38,31 @@ class EclipseRequest(BaseModel):
 
 
 class PathRequest(BaseModel):
-    date: date
+    date: str = Field(min_length=10, max_length=13)
     hour: int = Field(default=12, ge=0, le=23)
     minute: int = Field(default=0, ge=0, le=59)
     second: float = Field(default=0.0, ge=0, lt=60)
 
+
+def parse_astronomical_date(value: str) -> tuple[int, int, int]:
+    """Parse YYYY-MM-DD or signed extended astronomical years such as -013000-MM-DD."""
+    match = re.fullmatch(r"([+-]?\d{1,6})-(\d{2})-(\d{2})", value.strip())
+    if not match:
+        raise ValueError(f"Invalid astronomical date {value!r}; expected YYYY-MM-DD or ±YYYYYY-MM-DD.")
+    year, month, day = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    if not (-13200 <= year <= 17191):
+        raise ValueError("Date is outside the supported astronomical range (-13200 to +17191).")
+    if not (1 <= month <= 12):
+        raise ValueError("Month must be between 01 and 12.")
+
+    # Match the original Server.py convention: Julian through all of 1582,
+    # Gregorian from 1583 onward.
+    gregorian = year > 1582
+    leap = (year % 400 == 0 or (year % 4 == 0 and year % 100 != 0)) if gregorian else (year % 4 == 0)
+    days_per_month = [31, 29 if leap else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    if not (1 <= day <= days_per_month[month - 1]):
+        raise ValueError(f"Day {day:02d} is invalid for {year:+d}-{month:02d}.")
+    return year, month, day
 
 
 class CelestialPositionsRequest(BaseModel):
@@ -138,8 +159,9 @@ def calculate_local(payload: EclipseRequest):
     if not engine.ready:
         raise HTTPException(status_code=503, detail=getattr(app.state, "startup_error", "Engine not initialized"))
     try:
+        year, month, day = parse_astronomical_date(payload.date)
         return engine.calculate_local(
-            year=payload.date.year, month=payload.date.month, day=payload.date.day,
+            year=year, month=month, day=day,
             hour=payload.hour, minute=payload.minute, second=payload.second,
             lat=payload.latitude, lon=payload.longitude,
             elevation_m=payload.elevation_m, language=payload.language,
@@ -155,8 +177,9 @@ def calculate_path(payload: PathRequest):
     if not engine.ready:
         raise HTTPException(status_code=503, detail=getattr(app.state, "startup_error", "Engine not initialized"))
     try:
+        year, month, day = parse_astronomical_date(payload.date)
         return engine.calculate_path(
-            year=payload.date.year, month=payload.date.month, day=payload.date.day,
+            year=year, month=month, day=day,
             hour=payload.hour, minute=payload.minute, second=payload.second,
         )
     except Exception as exc:

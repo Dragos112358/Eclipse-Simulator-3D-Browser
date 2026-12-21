@@ -686,8 +686,10 @@ function calendarDateToJulianDay(year: number, month: number, day: number, hour:
 
 /** Create Cesium time directly from the absolute UT Julian Day; never round-trip ancient dates through JS calendar fields. */
 function cesiumJulianDateFromUt(julianDay: number): JulianDate {
-  const dayNumber = Math.floor(julianDay + 0.5);
-  const secondsOfDay = (julianDay + 0.5 - dayNumber) * 86_400;
+  // Cesium's JulianDate dayNumber/secondsOfDay are noon-based.
+  // Splitting at JD + 0.5 shifts the clock by exactly 12 hours.
+  const dayNumber = Math.floor(julianDay);
+  const secondsOfDay = (julianDay - dayNumber) * 86_400;
   return new JulianDate(dayNumber, secondsOfDay, TimeStandard.UTC);
 }
 
@@ -1811,7 +1813,8 @@ export default function App() {
       setEclipsePathError('The simulation clock does not contain a valid date/time.');
       return;
     }
-    const dateValue = `${String(instant.getUTCFullYear()).padStart(4, '0')}-${String(instant.getUTCMonth()+1).padStart(2, '0')}-${String(instant.getUTCDate()).padStart(2, '0')}`;
+    const calendarParts = dateToJulianCalendarParts(instant);
+    const dateValue = formatCalendarDate(calendarParts);
     setEclipsePathLoading(true);
     setEclipsePathError('');
     setEclipsePathData(null);
@@ -1820,7 +1823,12 @@ export default function App() {
     eclipsePathDataSourceRef.current = null;
     setShowEclipsePathOnGlobe(false);
     try {
-      const path = await calculatePath({ date: dateValue, hour: instant.getUTCHours(), minute: instant.getUTCMinutes(), second: instant.getUTCSeconds() + instant.getUTCMilliseconds()/1000 });
+      const path = await calculatePath({
+        date: dateValue,
+        hour: calendarParts.hour,
+        minute: calendarParts.minute,
+        second: calendarParts.second + instant.getUTCMilliseconds() / 1000,
+      });
       setEclipsePathData(path);
       if (!path.features.length && path.properties?.message) setEclipsePathError(String(path.properties.message));
     } catch (error) {
@@ -2253,17 +2261,22 @@ export default function App() {
       const lat = drone?.latitude ?? droneTelemetry.latitude;
       const lon = drone?.longitude ?? droneTelemetry.longitude;
       const elevationM = drone?.altitude ?? droneTelemetry.absoluteAltitude;
-      const dateValue = `${String(now.getUTCFullYear()).padStart(4, '0')}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-${String(now.getUTCDate()).padStart(2, '0')}`;
-      setLocalObserverSnapshot({ latitude: lat, longitude: lon, elevationM, dateTimeUtc: now.toISOString() });
+      // JulianDate.toDate() is a proleptic-Gregorian JavaScript Date. Convert its
+      // absolute instant back to the catalogue calendar before sending it to Python.
+      const calendarParts = dateToJulianCalendarParts(now);
+      const dateValue = formatCalendarDate(calendarParts);
+      const second = calendarParts.second + now.getUTCMilliseconds() / 1000;
+      const dateTimeUtc = `${dateValue}T${String(calendarParts.hour).padStart(2, '0')}:${String(calendarParts.minute).padStart(2, '0')}:${second.toFixed(3).padStart(6, '0')}Z`;
+      setLocalObserverSnapshot({ latitude: lat, longitude: lon, elevationM, dateTimeUtc });
 
       const localResult = await calculateLocal({
         date: dateValue,
         latitude: lat,
         longitude: lon,
         elevation_m: elevationM,
-        hour: now.getUTCHours(),
-        minute: now.getUTCMinutes(),
-        second: now.getUTCSeconds() + now.getUTCMilliseconds() / 1000,
+        hour: calendarParts.hour,
+        minute: calendarParts.minute,
+        second,
         language,
       });
       setLocalCircumstancesResult(localResult);
