@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'reac
 import {
   Cartesian2,
   Cartesian3,
+  DirectionalLight,
   CallbackPositionProperty,
   CallbackProperty,
   Cartographic,
@@ -4160,6 +4161,36 @@ export default function App() {
             radiiBuffer.x = visualRadiusM;
             radiiBuffer.y = visualRadiusM;
             radiiBuffer.z = visualRadiusM;
+          }
+        }
+
+        // DE441_EARTH_SURFACE_LIGHTING_V1
+        // The default Cesium SunLight uses Cesium's own analytical Sun model.
+        // Drive globe illumination from the same DE441 ECEF Sun vector used by
+        // the simulator's Sun/Moon discs and astronomical telemetry.
+        if (targets.Sun && Cartesian3.magnitudeSquared(targets.Sun) > 0) {
+          const sunDirectionFromEarth = Cartesian3.normalize(
+            Cartesian3.clone(targets.Sun, new Cartesian3()),
+            new Cartesian3(),
+          );
+          // DirectionalLight.direction is the direction light rays travel
+          // (from the Sun toward Earth), so it is the negative of Earth-to-Sun.
+          const emittedLightDirection = Cartesian3.negate(
+            sunDirectionFromEarth,
+            new Cartesian3(),
+          );
+          const currentSceneLight = current.scene.light;
+          if (currentSceneLight instanceof DirectionalLight) {
+            Cartesian3.clone(emittedLightDirection, currentSceneLight.direction);
+          } else {
+            current.scene.light = new DirectionalLight({
+              direction: emittedLightDirection,
+              intensity: 2.0,
+            });
+          }
+          if (current.scene.globe) {
+            current.scene.globe.dynamicAtmosphereLighting = true;
+            current.scene.globe.dynamicAtmosphereLightingFromSun = false;
           }
         }
 
