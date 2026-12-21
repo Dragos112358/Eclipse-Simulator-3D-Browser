@@ -300,6 +300,9 @@ def parse_solar_line(line: str, line_number: int) -> dict[str, Any] | None:
         "delta_t_details_seconds": delta_t_details_seconds(year, month),
         "gamma_factor": geometry["gamma_factor"],
         "jd_tt": raw_jd_tt,
+        # Exact Universal Time Julian Date; the frontend must use this
+        # instead of rebuilding an ancient Julian-calendar date with JS Date.
+        "jd_ut": jd_ut,
         "_besselian": {
             key: geometry[key]
             for key in ("x", "y", "d", "mu", "l1", "l2", "tanf1", "tanf2")

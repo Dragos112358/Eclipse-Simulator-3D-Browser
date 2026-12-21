@@ -24,9 +24,9 @@ export const WEATHER_GROUND_VIEW_MAX_AGL_M = 120; // WEATHER_GROUND_VIEW_ONLY_V2
 
 export const DEFAULT_WEATHER_SETTINGS: WeatherSettings = {
   cloudAltitudeKm: 6.1,
-  cloudCoverage: 0.56,
+  cloudCoverage: 0.0, //dureaza mai mult incarcarea cu nori, asa ca ramane default la 0.0
   cloudThicknessKm: 2.4,
-  fogDensity: 0.12,
+  fogDensity: 0.0, //aici am pus default la 0.0, sa nu se vada, dar poate fi activata usor 
   fogBaseHeightKm: 0,
   fogHeightFalloff: 0.35,
   fogColor: '#aebed2',
