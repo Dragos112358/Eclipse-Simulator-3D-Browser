@@ -29,6 +29,7 @@ import {
   ScreenSpaceEventHandler,
   ScreenSpaceEventType,
   sampleTerrainMostDetailed,
+  TimeStandard,
   Transforms,
   Viewer,
   type ImageryLayer,
@@ -617,14 +618,103 @@ function calculateLiveSolarDiscTelemetry(
   return { coveragePercent, status };
 }
 
+type JulianCalendarParts = {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+};
+
+/**
+ * Converts an astronomical Julian Day to the same hybrid calendar used by
+ * the eclipse catalogue: Julian dates before 1582-10-15, Gregorian after.
+ * For negative JD values it uses the same +14,610,000-day shift as C++/Python.
+ */
+function julianDayToCalendarParts(julianDay: number): JulianCalendarParts {
+  const needsShift = julianDay + 0.5 < 0;
+  const workingJd = needsShift ? julianDay + 14_610_000 : julianDay;
+  const z = Math.floor(workingJd + 0.5);
+  const fraction = (workingJd + 0.5) - z;
+
+  let a = z;
+  if (!needsShift && z >= 2_299_161) {
+    const alpha = Math.floor((z - 1_867_216.25) / 36_524.25);
+    a = z + 1 + alpha - Math.floor(alpha / 4);
+  }
+
+  const b = a + 1524;
+  const c = Math.floor((b - 122.1) / 365.25);
+  const d = Math.floor(365.25 * c);
+  const e = Math.floor((b - d) / 30.6001);
+  const day = b - d - Math.floor(30.6001 * e);
+  const month = e < 14 ? e - 1 : e - 13;
+  let year = month > 2 ? c - 4716 : c - 4715;
+  if (needsShift) year -= 40_000;
+
+  const secondsOfDay = Math.max(0, Math.min(86_399, Math.floor(fraction * 86_400 + 1e-7)));
+  const hour = Math.floor(secondsOfDay / 3600);
+  const minute = Math.floor((secondsOfDay % 3600) / 60);
+  const second = secondsOfDay % 60;
+  return { year, month, day, hour, minute, second };
+}
+
+function dateToJulianCalendarParts(value: Date): JulianCalendarParts {
+  const julianDay = value.getTime() / 86_400_000 + 2_440_587.5;
+  return julianDayToCalendarParts(julianDay);
+}
+
+/** Calendar date/time -> JD, matching backend/app/catalog.py::calendar_to_jd. */
+function calendarDateToJulianDay(year: number, month: number, day: number, hour: number): number {
+  let y = year;
+  let m = month;
+  if (m <= 2) {
+    y -= 1;
+    m += 12;
+  }
+  const gregorian = year > 1582 ||
+    (year === 1582 && (month > 10 || (month === 10 && day >= 15)));
+  let correction = 0;
+  if (gregorian) {
+    const a = Math.floor(y / 100);
+    correction = 2 - a + Math.floor(a / 4);
+  }
+  return Math.floor(365.25 * (y + 4716)) +
+    Math.floor(30.6001 * (m + 1)) + day + correction - 1524.5 + hour / 24;
+}
+
+/** Create Cesium time directly from the absolute UT Julian Day; never round-trip ancient dates through JS calendar fields. */
+function cesiumJulianDateFromUt(julianDay: number): JulianDate {
+  const dayNumber = Math.floor(julianDay + 0.5);
+  const secondsOfDay = (julianDay + 0.5 - dayNumber) * 86_400;
+  return new JulianDate(dayNumber, secondsOfDay, TimeStandard.UTC);
+}
+
+function formatCalendarYear(year: number): string {
+  if (year >= 0 && year <= 9999) return String(year).padStart(4, '0');
+  return `${year < 0 ? '-' : '+'}${String(Math.abs(year)).padStart(6, '0')}`;
+}
+
+function formatCalendarDate(parts: Pick<JulianCalendarParts, 'year' | 'month' | 'day'>): string {
+  return `${formatCalendarYear(parts.year)}-${String(parts.month).padStart(2, '0')}-${String(parts.day).padStart(2, '0')}`;
+}
+
+function formatCalendarDateLabel(parts: Pick<JulianCalendarParts, 'year' | 'month' | 'day'>): string {
+  const yearLabel = parts.year < 0 ? `${Math.abs(parts.year)} BC` : String(parts.year).padStart(4, '0');
+  return `${String(parts.day).padStart(2, '0')}.${String(parts.month).padStart(2, '0')}.${yearLabel}`;
+}
+
+function formatCalendarDateTime(value: Date): string {
+  const parts = dateToJulianCalendarParts(value);
+  return `${formatCalendarDate(parts)} ${String(parts.hour).padStart(2, '0')}:${String(parts.minute).padStart(2, '0')}:${String(parts.second).padStart(2, '0')} UTC`;
+}
+
 function formatHudDateTime(value: Date | null): { date: string; time: string } {
   if (!value || Number.isNaN(value.getTime())) return { date: '—', time: '—' };
-  const year = value.getUTCFullYear();
-  const yearText = year >= 0 && year <= 9999
-    ? String(year).padStart(4, '0')
-    : `${year < 0 ? '-' : '+'}${String(Math.abs(year)).padStart(6, '0')}`;
-  const date = `${yearText}-${String(value.getUTCMonth() + 1).padStart(2, '0')}-${String(value.getUTCDate()).padStart(2, '0')}`;
-  const time = `${String(value.getUTCHours()).padStart(2, '0')}:${String(value.getUTCMinutes()).padStart(2, '0')}:${String(value.getUTCSeconds()).padStart(2, '0')}`;
+  const parts = dateToJulianCalendarParts(value);
+  const date = formatCalendarDate(parts);
+  const time = `${String(parts.hour).padStart(2, '0')}:${String(parts.minute).padStart(2, '0')}:${String(parts.second).padStart(2, '0')}`;
   return { date, time };
 }
 
@@ -1358,16 +1448,16 @@ export default function App() {
       setPlaying(false);
       setTimeDirection('pause');
     }
-    const iso = instant.toISOString().replace('T', ' ').replace('.000Z', ' UTC');
-    setSimulationTime(iso);
-    setDate(`${String(instant.getUTCFullYear()).padStart(4, '0')}-${String(instant.getUTCMonth() + 1).padStart(2, '0')}-${String(instant.getUTCDate()).padStart(2, '0')}`);
-    setHour(String(instant.getUTCHours()));
-    setMinute(String(instant.getUTCMinutes()));
-    setDayInput(String(instant.getUTCDate()).padStart(2, '0'));
-    setMonthInput(String(instant.getUTCMonth() + 1).padStart(2, '0'));
-    setYearInput(String(instant.getUTCFullYear()));
-    setCalendarMonth(instant.getUTCMonth());
-    setCalendarYear(instant.getUTCFullYear());
+    const calendarParts = dateToJulianCalendarParts(instant);
+    setSimulationTime(formatCalendarDateTime(instant));
+    setDate(calendarParts.year >= 1 && calendarParts.year <= 9999 ? formatCalendarDate(calendarParts) : '');
+    setHour(String(calendarParts.hour));
+    setMinute(String(calendarParts.minute));
+    setDayInput(String(calendarParts.day).padStart(2, '0'));
+    setMonthInput(String(calendarParts.month).padStart(2, '0'));
+    setYearInput(String(calendarParts.year));
+    setCalendarMonth(calendarParts.month - 1);
+    setCalendarYear(calendarParts.year);
     const longitude = droneStateRef.current?.longitude ?? droneTelemetry.longitude;
     formatClockFields(instant, longitude);
     viewer.scene.requestRender();
@@ -1406,25 +1496,33 @@ export default function App() {
     const year = Number(yearInput), month = Number(monthInput), day = Number(dayInput);
     const validYear = Number.isInteger(year) && year >= -13000 && year <= 17000;
     const validMonth = Number.isInteger(month) && month >= 1 && month <= 12;
-    const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    const gregorian = year > 1582 ||
+      (year === 1582 && (month > 10 || (month === 10 && day >= 15)));
+    const leap = gregorian
+      ? year % 400 === 0 || (year % 4 === 0 && year % 100 !== 0)
+      : year % 4 === 0;
     const daysInMonth = validMonth ? [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1] : 0;
     if (!validYear || !validMonth || !Number.isInteger(day) || day < 1 || day > daysInMonth) {
       setTimeError('Enter a valid day, month and year.');
       return;
     }
-    const utcTime = getUtcTime();
-    if (!utcTime) {
+    const utcHour = Number(timeUtcHour);
+    const utcMinute = Number(timeUtcMinute);
+    const utcSecond = Number(timeUtcSecond);
+    if (![utcHour, utcMinute, utcSecond].every(Number.isInteger) || utcHour < 0 || utcHour > 23 || utcMinute < 0 || utcMinute > 59 || utcSecond < 0 || utcSecond > 59) {
       setTimeError('Enter a valid UTC time (HH:MM:SS).');
       return;
     }
-    utcTime.setUTCFullYear(year, month - 1, day);
-    if (utcTime.getUTCMonth() !== month - 1 || utcTime.getUTCDate() !== day) {
-      setTimeError('The selected date is not valid.');
+    const decimalHour = utcHour + utcMinute / 60 + utcSecond / 3600;
+    const julianDay = calendarDateToJulianDay(year, month, day, decimalHour);
+    const utcInstant = new Date((julianDay - 2_440_587.5) * 86_400_000);
+    if (Number.isNaN(utcInstant.getTime())) {
+      setTimeError('The selected date is outside the supported simulation range.');
       return;
     }
     setTimeError('');
-    setViewerInstant(utcTime, true);
-  }, [yearInput, monthInput, dayInput, getUtcTime, setViewerInstant]);
+    setViewerInstant(utcInstant, true);
+  }, [yearInput, monthInput, dayInput, timeUtcHour, timeUtcMinute, timeUtcSecond, setViewerInstant]);
 
   const changeTimeOfDay = useCallback((source: 'utc' | 'solar') => {
     const target = source === 'utc' ? getUtcTime() : getLocalSolarTime();
@@ -1479,13 +1577,14 @@ export default function App() {
       return;
     }
     const instant = JulianDate.toDate(viewer.clock.currentTime);
+    const calendarParts = dateToJulianCalendarParts(instant);
     const longitude = droneStateRef.current?.longitude ?? droneTelemetry.longitude;
     formatClockFields(instant, longitude);
-    setDayInput(String(instant.getUTCDate()).padStart(2, '0'));
-    setMonthInput(String(instant.getUTCMonth() + 1).padStart(2, '0'));
-    setYearInput(String(instant.getUTCFullYear()));
-    setCalendarMonth(instant.getUTCMonth());
-    setCalendarYear(instant.getUTCFullYear());
+    setDayInput(String(calendarParts.day).padStart(2, '0'));
+    setMonthInput(String(calendarParts.month).padStart(2, '0'));
+    setYearInput(String(calendarParts.year));
+    setCalendarMonth(calendarParts.month - 1);
+    setCalendarYear(calendarParts.year);
     const speed = viewer.clock.shouldAnimate ? viewer.clock.multiplier : 0;
     setTimeDirection(speed < 0 ? 'reverse' : speed > 0 ? 'forward' : 'pause');
     setTimeSpeedInput(String(Math.abs(speed || 1)));
@@ -3845,7 +3944,7 @@ export default function App() {
               latitude: state.latitude,
               longitude: state.longitude,
             });
-            setSimulationTime(JulianDate.toDate(current.clock.currentTime).toISOString().replace('T', ' ').replace('.000Z', ' UTC'));
+            setSimulationTime(formatCalendarDateTime(JulianDate.toDate(current.clock.currentTime)));
           }
         }
       };
@@ -4147,7 +4246,7 @@ export default function App() {
         clockUiTimer += 1;
         if (clockUiTimer % 6 === 0) {
           const current = activeViewer();
-          if (current) setSimulationTime(JulianDate.toDate(current.clock.currentTime).toISOString().replace('T', ' ').replace('.000Z', ' UTC'));
+          if (current) setSimulationTime(formatCalendarDateTime(JulianDate.toDate(current.clock.currentTime)));
         }
       };
       viewer.clock.onTick.addEventListener(onClockTick);
@@ -4309,11 +4408,12 @@ export default function App() {
       const requestStartedAt = performance.now();
       const ephemerisSampleTime = JulianDate.clone(currentViewer.clock.currentTime);
       const instant = JulianDate.toDate(ephemerisSampleTime);
+      const calendarParts = dateToJulianCalendarParts(instant);
       try {
         const sample = await calculateCelestialPositions({
-          year: instant.getUTCFullYear(),
-          month: instant.getUTCMonth() + 1,
-          day: instant.getUTCDate(),
+          year: calendarParts.year,
+          month: calendarParts.month,
+          day: calendarParts.day,
           hour: instant.getUTCHours(),
           minute: instant.getUTCMinutes(),
           second: instant.getUTCSeconds() + instant.getUTCMilliseconds() / 1000,
@@ -4720,30 +4820,37 @@ export default function App() {
       return;
     }
 
-    // The city solver returns the local maximum as decimal UTC hours.
+    // Use the event's absolute JD_UT. The event Y/M/D values are Julian-calendar
+    // fields for ancient dates; JavaScript Date would reinterpret them as Gregorian.
     const rawMaxUtcHour = Number.isFinite(city.max_utc_hour)
       ? city.max_utc_hour
       : event.hour_decimal_utc;
-    const secondsOfDay = Math.round((((rawMaxUtcHour % 24) + 24) % 24) * 3600) % 86_400;
-    const utcHour = Math.floor(secondsOfDay / 3600);
-    const utcMinute = Math.floor((secondsOfDay % 3600) / 60);
-    const utcSecond = secondsOfDay % 60;
-    const eventDate = new Date(0);
-    eventDate.setUTCFullYear(event.year, event.month - 1, event.day);
-    eventDate.setUTCHours(utcHour, utcMinute, utcSecond, 0);
+    const targetHour = ((rawMaxUtcHour % 24) + 24) % 24;
+    const rawDeltaHours = targetHour - event.hour_decimal_utc;
+    const deltaHours = ((rawDeltaHours + 12) % 24 + 24) % 24 - 12;
+    const eventJdUt = Number.isFinite(event.jd_ut)
+      ? Number(event.jd_ut)
+      : calendarDateToJulianDay(event.year, event.month, event.day, event.hour_decimal_utc);
+    const targetJdUt = eventJdUt + deltaHours / 24;
+    const targetCalendar = julianDayToCalendarParts(targetJdUt);
+    const utcHour = targetCalendar.hour;
+    const utcMinute = targetCalendar.minute;
+    const utcSecond = targetCalendar.second;
+    const eventJulianDate = cesiumJulianDateFromUt(targetJdUt);
+    const eventDate = JulianDate.toDate(eventJulianDate);
 
-    currentViewer.clock.currentTime = JulianDate.fromDate(eventDate);
+    currentViewer.clock.currentTime = eventJulianDate;
     currentViewer.clock.shouldAnimate = false;
     clockPlayingRef.current = false;
     setPlaying(false);
-    if (event.year >= 1 && event.year <= 9999) {
-      setDate(`${String(event.year).padStart(4, '0')}-${String(event.month).padStart(2, '0')}-${String(event.day).padStart(2, '0')}`);
+    if (targetCalendar.year >= 1 && targetCalendar.year <= 9999) {
+      setDate(formatCalendarDate(targetCalendar));
     }
     setHour(String(utcHour));
     setMinute(String(utcMinute));
 
     const utcLabel = `${String(utcHour).padStart(2, '0')}:${String(utcMinute).padStart(2, '0')}:${String(utcSecond).padStart(2, '0')}`;
-    const timeLabel = `${event.date_label} · ${utcLabel} UTC`;
+    const timeLabel = `${formatCalendarDateLabel(targetCalendar)} · ${utcLabel} UTC`;
     setSimulationTime(timeLabel);
 
     const groundFallback = Number.isFinite(city.altitude_m) ? city.altitude_m : 0;
@@ -4784,9 +4891,9 @@ export default function App() {
       );
     } else if (event.year >= -13200 && event.year <= 17191) {
       void calculateCelestialPositions({
-        year: event.year,
-        month: event.month,
-        day: event.day,
+        year: targetCalendar.year,
+        month: targetCalendar.month,
+        day: targetCalendar.day,
         hour: utcHour,
         minute: utcMinute,
         second: utcSecond,
@@ -5146,10 +5253,11 @@ export default function App() {
         if (!observer || !stopTime) throw new Error('The observer position is not available for the timelapse.');
         // Prime DE441 at the exact first UTC frame. The normal live refresh loop
         // then continues updating the five-point ECEF interpolation while time runs.
+        const startCalendarParts = dateToJulianCalendarParts(startTime);
         const exactSample = await calculateCelestialPositions({
-          year: startTime.getUTCFullYear(),
-          month: startTime.getUTCMonth() + 1,
-          day: startTime.getUTCDate(),
+          year: startCalendarParts.year,
+          month: startCalendarParts.month,
+          day: startCalendarParts.day,
           hour: startTime.getUTCHours(),
           minute: startTime.getUTCMinutes(),
           second: startTime.getUTCSeconds() + startTime.getUTCMilliseconds() / 1000,
@@ -5185,7 +5293,7 @@ export default function App() {
         clockPlayingRef.current = true;
         setPlaying(true);
         setTimeDirection('forward');
-        setSimulationTime(startTime.toISOString().replace('T', ' ').replace('.000Z', ' UTC'));
+        setSimulationTime(formatCalendarDateTime(startTime));
       }
       const outputCanvas = document.createElement('canvas');
       outputCanvas.width = outputSize.width;
@@ -5234,7 +5342,7 @@ export default function App() {
             clockPlayingRef.current = false;
             setPlaying(false);
             setTimeDirection('pause');
-            setSimulationTime(JulianDate.toDate(viewer.clock.currentTime).toISOString().replace('T', ' ').replace('.000Z', ' UTC'));
+            setSimulationTime(formatCalendarDateTime(JulianDate.toDate(viewer.clock.currentTime)));
           }
         } else if (!viewer.isDestroyed()) {
           viewer.clock.multiplier = session!.previousClockMultiplier;
@@ -5344,7 +5452,7 @@ export default function App() {
           if (performance.now() - activeSession.lastUiUpdate > 350) {
             activeSession.lastUiUpdate = performance.now();
             setVideoExportProgress(progress * 100);
-            setVideoExportStatus(`Timelapse ${Math.round(progress * 100)}% · ${JulianDate.toDate(viewer.clock.currentTime).toISOString().replace('T', ' ').replace('.000Z', ' UTC')}`);
+            setVideoExportStatus(`Timelapse ${Math.round(progress * 100)}% · ${formatCalendarDateTime(JulianDate.toDate(viewer.clock.currentTime))}`);
           }
           if (currentMs >= stopMs) {
             setViewerInstant(activeSession.stopTime, false);
@@ -5392,7 +5500,7 @@ export default function App() {
           setTimeDirection(activeSession.previousClockShouldAnimate
             ? (activeSession.previousClockMultiplier < 0 ? 'reverse' : 'forward')
             : 'pause');
-          setSimulationTime(JulianDate.toDate(activeSession.previousClockTime).toISOString().replace('T', ' ').replace('.000Z', ' UTC'));
+          setSimulationTime(formatCalendarDateTime(JulianDate.toDate(activeSession.previousClockTime)));
           activeSession.viewer.resolutionScale = activeSession.previousResolutionScale;
           activeSession.viewer.resize();
           activeSession.viewer.scene.requestRender();
@@ -5412,7 +5520,7 @@ export default function App() {
           setTimeDirection(snapshot.clockShouldAnimate
             ? (snapshot.clockMultiplier < 0 ? 'reverse' : 'forward')
             : 'pause');
-          setSimulationTime(JulianDate.toDate(snapshot.clockTime).toISOString().replace('T', ' ').replace('.000Z', ' UTC'));
+          setSimulationTime(formatCalendarDateTime(JulianDate.toDate(snapshot.clockTime)));
           snapshot.viewer.resolutionScale = snapshot.resolutionScale;
           snapshot.viewer.resize();
           snapshot.viewer.scene.requestRender();

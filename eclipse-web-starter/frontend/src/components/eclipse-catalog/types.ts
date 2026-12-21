@@ -30,6 +30,8 @@ export type EclipseCatalogEvent = {
   /** Original lunar-catalogue U3-U2 duration, in minutes (totality only). */
   totality_duration_minutes?: number | null;
   delta_t_seconds: number;
+  /** Absolute Universal Time Julian Date; preserves ancient Julian-calendar events. */
+  jd_ut?: number;
   local_type?: string;
 };
 

@@ -120,7 +120,8 @@ def calendar_to_jd(year: int, month: int, day: int, hour: float) -> float:
     if m <= 2:
         y -= 1
         m += 12
-    gregorian = (year > 1582) or (year == 1582 and (month > 10 or (month == 10 and day >= 15)))
+    # Match the legacy Server.py split: Julian through 1582, Gregorian from 1583.
+    gregorian = year > 1582
     correction = 0
     if gregorian:
         a = math.floor(y / 100.0)
@@ -128,7 +129,7 @@ def calendar_to_jd(year: int, month: int, day: int, hour: float) -> float:
     return math.floor(365.25 * (y + 4716)) + math.floor(30.6001 * (m + 1)) + day + correction - 1524.5 + hour / 24.0
 
 
-def julian_to_calendar(jd: float) -> tuple[int, int, int, float]:
+def julian_to_calendar(jd: float, reference_year: int) -> tuple[int, int, int, float]:
     """Meeus JD conversion with the 40,000-year negative-JD shift in the source."""
     needs_shift = (jd + 0.5) < 0.0
     working_jd = jd + 14610000.0 if needs_shift else jd
@@ -136,7 +137,8 @@ def julian_to_calendar(jd: float) -> tuple[int, int, int, float]:
     fraction = (working_jd + 0.5) - zf
     z = int(zf)
     a = z
-    if not needs_shift and z >= 2299161:
+    # Use the same year-based calendar split as Server.py / engine.py.
+    if not needs_shift and reference_year > 1582:
         alpha = math.floor((z - 1867216.25) / 36524.25)
         a = z + 1 + alpha - math.floor(alpha / 4.0)
     b = a + 1524
@@ -261,7 +263,7 @@ def parse_solar_line(line: str, line_number: int) -> dict[str, Any] | None:
 
     delta_t = delta_t_solar_seconds(source_year, source_month)
     jd_ut = raw_jd_tt - delta_t / 86400.0
-    year, month, day, hour_utc = julian_to_calendar(jd_ut)
+    year, month, day, hour_utc = julian_to_calendar(jd_ut, source_year)
     if not (-13000 <= year <= 17000):
         return None
 
@@ -326,7 +328,7 @@ def parse_lunar_line(line: str, line_number: int) -> dict[str, Any] | None:
     delta_t = delta_t_lunar_seconds(year_fraction)
     delta_t_hours = delta_t / 3600.0
     jd_ut = jd_tt - delta_t / 86400.0
-    year, month, day, hour_utc = julian_to_calendar(jd_ut)
+    year, month, day, hour_utc = julian_to_calendar(jd_ut, raw_year)
     if not (-13000 <= year <= 17000):
         return None
 
