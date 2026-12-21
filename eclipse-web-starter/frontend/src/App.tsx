@@ -10,7 +10,6 @@ import {
   ClockRange,
   Color,
   ColorMaterialProperty,
-  ImageMaterialProperty,
   ConstantPositionProperty,
   ConstantProperty,
   Ellipsoid,
@@ -55,6 +54,7 @@ import type { EclipseCatalogEvent, EclipseCityRow } from './components/eclipse-c
 import './simulator-menus.css';
 import './simulator-settings.css';
 import { PLANET_TEXTURES, SATURN_RINGS_TEXTURE } from './celestial-textures';
+import { PlanetaryMeshRenderer } from './planetary-mesh-renderer';
 
 // CAMERA_PERSPECTIVES_WSL_PATCH_V1
 // CAMERA_ORBIT_DYNAMICS_V2
@@ -858,6 +858,19 @@ type AstronomicalTelemetry = {
   radiusKm: number;
 };
 
+// PLANET_AXIAL_ROTATION_CALLBACK_V2
+// Visual spin periods (wall-clock seconds per revolution); negative = retrograde.
+// Axial tilts are approximate visual values. This animation does not alter DE441 positions.
+const PLANET_VISUAL_SPIN: Record<string, { periodSeconds: number; axialTiltDeg: number }> = {
+  Mercury: { periodSeconds: 58, axialTiltDeg: 0.03 },
+  Venus: { periodSeconds: -92, axialTiltDeg: 177.36 },
+  Mars: { periodSeconds: 48, axialTiltDeg: 25.19 },
+  Jupiter: { periodSeconds: 22, axialTiltDeg: 3.13 },
+  Saturn: { periodSeconds: 24, axialTiltDeg: 26.73 },
+  Uranus: { periodSeconds: -30, axialTiltDeg: 97.77 },
+  Neptune: { periodSeconds: 29, axialTiltDeg: 28.32 },
+};
+
 const ASTRONOMICAL_RADII_KM: Record<string, number> = {
   Sun: 696340, Moon: 1737.4, Mercury: 2439.7, Venus: 6051.8,
   Mars: 3389.5, Jupiter: 71492, Saturn: 58232, Uranus: 25362, Neptune: 24622,
@@ -1261,69 +1274,19 @@ export default function App() {
   // invalidate static ellipsoid batches and can flash/re-upload textures.
   const celestialRenderPositionsRef = useRef<Record<string, Cartesian3>>({});
   const celestialRenderRadiiRef = useRef<Record<string, Cartesian3>>({});
-  // PLANET_TEXTURE_HTMLIMAGE_BINDING_V1
-  // Retain decoded image elements and stable Cesium materials for each planet.
-  const planetTextureImagesRef = useRef<Record<string, HTMLImageElement>>({});
-  const planetTextureMaterialsRef = useRef<Record<string, ImageMaterialProperty>>({});
-  const planetTextureDiagnosticsStartedRef = useRef(false);
+
+  // PLANET_AXIAL_ROTATION_PROPERTIES_V2
+  // Keep the CallbackProperty objects stable across DE441 refreshes.
+  const planetRotationPropertiesRef = useRef<Record<string, CallbackProperty>>({});
   // CELESTIAL_SINGLE_RENDER_WRITER_V5 · one frame snapshot for camera aim and body geometry.
   const celestialFrameTargetsEcefRef = useRef<Record<string, Cartesian3>>({});
 
-  // PLANET_TEXTURE_HTMLIMAGE_LOADER_V1
-  // Use one decoded HTMLImageElement both for diagnostics and for Cesium's
-  // ImageMaterialProperty; do not make Cesium perform a separate URL load.
-  useEffect(() => {
-    if (planetTextureDiagnosticsStartedRef.current) return;
-    planetTextureDiagnosticsStartedRef.current = true;
-
-    for (const [bodyName, textureUrl] of Object.entries(PLANET_TEXTURES)) {
-      const image = new Image();
-      image.decoding = 'async';
-      image.crossOrigin = 'anonymous';
-      image.onload = () => {
-        if (!image.naturalWidth || !image.naturalHeight) {
-          console.error(`[Planet textures] ${bodyName}: decoded image has zero dimensions.`);
-          return;
-        }
-
-        planetTextureImagesRef.current[bodyName] = image;
-        const material = new ImageMaterialProperty({
-          image,
-          repeat: new Cartesian2(1, 1),
-          color: Color.WHITE,
-          transparent: false,
-        });
-        planetTextureMaterialsRef.current[bodyName] = material;
-
-        const currentViewer = viewerRef.current;
-        const entity = currentViewer?.entities.getById(`celestial-${bodyName.toLowerCase()}`);
-        // PLANET_TEXTURE_VIEWER_NULL_GUARD_V1
-        if (currentViewer && !currentViewer.isDestroyed() && entity?.ellipsoid) {
-          // PLANET_TEXTURE_HTMLIMAGE_ASSIGN_V1
-          entity.ellipsoid.material = material;
-          currentViewer.scene.requestRender();
-          console.info(
-            `[Planet textures] ${bodyName}: decoded ${image.naturalWidth}x${image.naturalHeight}; Cesium ImageMaterialProperty assigned to existing entity.`,
-          );
-        } else {
-          console.info(
-            `[Planet textures] ${bodyName}: decoded ${image.naturalWidth}x${image.naturalHeight}; cached for entity creation.`,
-          );
-        }
-      };
-      image.onerror = () => {
-        console.error(
-          `[Planet textures] ${bodyName}: FAILED to decode ${textureUrl}. Check the image file and public path.`,
-        );
-      };
-      image.src = textureUrl;
-    }
-  }, []);
 
   // SOLAR_ECLIPSE_SHADOW_CONES_V1
   const solarEclipseShadowRef = useRef<SolarEclipseShadowCones | null>(null);
   const eclipseOpticalEffectsRef = useRef<EclipseOpticalEffects | null>(null);
   const celestialDiscRendererRef = useRef<CelestialDiscRenderer | null>(null);
+  const planetaryMeshRendererRef = useRef<PlanetaryMeshRenderer | null>(null);
   // WEATHER_PANEL_VOLUMETRIC_CLOUDS_V1
   const weatherSystemRef = useRef<WeatherSystem | null>(null);
   // SOLAR_SHADOW_DISTINCT_UMBRA_PENUMBRA_ANTUMBRA_V1
@@ -2756,6 +2719,7 @@ export default function App() {
       weatherSystemRef.current = new WeatherSystem(viewer);
       weatherSystemRef.current.setSettings(weatherSettings);
       celestialDiscRendererRef.current = new CelestialDiscRenderer(viewer);
+      planetaryMeshRendererRef.current = new PlanetaryMeshRenderer(viewer, PLANET_TEXTURES);
       // SOLAR_ECLIPSE_SHADOW_CONES_V1 · physical ECEF cone renderer.
       solarEclipseShadowRef.current = new SolarEclipseShadowCones(viewer);
       solarEclipseShadowRef.current.setVisibility(showUmbraConeRef.current, showPenumbraConeRef.current, showAntumbraConeRef.current);
@@ -4206,8 +4170,22 @@ export default function App() {
           if (bodyData) {
             // DE441 already supplies the apparent angular diameter for this observer.
             // Use it directly so the apparent disc cannot grow with camera-anchor errors.
+            // PLANET_ANGULAR_DIAMETER_ARCSEC_VALIDATION_V3
+            // Prefer degrees when they agree with the independent arcseconds field.
+            // If the backend ever sends inconsistent units, recover degrees from arcsec.
+            const reportedDiameterDeg = bodyData.angular_diameter_deg;
+            const reportedDiameterArcsec = bodyData.angular_diameter_arcsec;
+            const arcsecDiameterDeg = Number.isFinite(reportedDiameterArcsec) && reportedDiameterArcsec > 0
+              ? reportedDiameterArcsec / 3600
+              : Number.NaN;
+            const diameterFieldsDisagree = Number.isFinite(arcsecDiameterDeg) &&
+              (!Number.isFinite(reportedDiameterDeg) || reportedDiameterDeg <= 0 ||
+                Math.abs(reportedDiameterDeg - arcsecDiameterDeg) > Math.max(1e-7, arcsecDiameterDeg * 0.02));
+            const safeDiameterDeg = diameterFieldsDisagree
+              ? arcsecDiameterDeg
+              : (Number.isFinite(reportedDiameterDeg) && reportedDiameterDeg > 0 ? reportedDiameterDeg : 0);
             const angularRadius = CesiumMath.toRadians(
-              clamp(bodyData.angular_diameter_deg * 0.5, 0, 89.9),
+              clamp(safeDiameterDeg * 0.5, 0, 89.9),
             );
             const visualRadiusM = Math.max(0.01, Math.tan(angularRadius) * bodyVisualDistance);
             const radiiBuffer = celestialRenderRadiiRef.current[bodyName] ??
@@ -4268,6 +4246,20 @@ export default function App() {
             sunRadiusKm: celestialPositionsRef.current.Sun?.physical_radius_km ?? 695_700,
             moonRadiusKm: celestialPositionsRef.current.Moon?.physical_radius_km ?? 1_737.4,
             visualDistanceM: visualDistance,
+          });
+          // PLANETARY_GPU_SPHERES_CLOCK_DRIVEN_V8
+          // Use the exact same DE441 camera-relative proxy centres/radii as the
+          // former discs, but render them as textured 3D sphere meshes.
+          planetaryMeshRendererRef.current?.update({
+            time: current.clock.currentTime,
+            observerPositionEcef: observerEcef,
+            planets: Object.keys(PLANET_TEXTURES)
+              .filter((name) => name !== 'Sun' && name !== 'Moon')
+              .map((name) => ({
+                name,
+                positionEcef: celestialRenderPositionsRef.current[name],
+                radiusM: celestialRenderRadiiRef.current[name]?.x ?? 0,
+              })),
           });
           eclipseOpticalEffectsRef.current?.update({
             cameraPositionEcef: cameraWorldPosition,
@@ -4490,6 +4482,8 @@ export default function App() {
       if (viewer && onSceneRenderError) viewer.scene.renderError.removeEventListener(onSceneRenderError);
       celestialDiscRendererRef.current?.destroy();
       celestialDiscRendererRef.current = null;
+      planetaryMeshRendererRef.current?.destroy();
+      planetaryMeshRendererRef.current = null;
       eclipseOpticalEffectsRef.current?.destroy();
       eclipseOpticalEffectsRef.current = null;
       weatherSystemRef.current?.destroy();
@@ -4605,14 +4599,16 @@ export default function App() {
           // Allocate stable buffers only. scene.preRender is their sole writer.
           celestialRenderPositionsRef.current[name] ??= new Cartesian3();
           celestialRenderRadiiRef.current[name] ??= new Cartesian3();
-          const textureUrl = PLANET_TEXTURES[name];
+          // Planet visual proxies are rendered by CelestialDiscRenderer's
+          // texture-backed canvas billboards. Keep a harmless fallback material
+          // on the hidden Entity ellipsoid used for labels/picking only.
           const fallbackColor = name === 'Sun' ? '#ffd16a'
             : name === 'Moon' ? '#b9bdc2'
               : name === 'Saturn' ? '#d2bd8e'
                 : '#c6ccd4';
-          const material = textureUrl
-            ? new ImageMaterialProperty({ image: textureUrl, repeat: new Cartesian2(1, 1) })
-            : new ColorMaterialProperty(Color.fromCssColorString(fallbackColor) ?? Color.WHITE);
+          const material = new ColorMaterialProperty(
+            Color.fromCssColorString(fallbackColor) ?? Color.WHITE,
+          );
           const entityId = `celestial-${name.toLowerCase()}`;
           let entity = currentViewer.entities.getById(entityId);
           if (!entity) {
@@ -4670,7 +4666,10 @@ export default function App() {
             }
             entity.show = true;
           }
-          if ((name === 'Sun' || name === 'Moon') && entity.ellipsoid) {
+          // PLANET_ELLIPSOIDS_HIDDEN_BILLBOARD_RENDER_V5
+          // Hide all untextured white proxy spheres. Planet maps are rendered
+          // by the same BillboardCollection path already used successfully by the Moon.
+          if (entity.ellipsoid) {
             entity.ellipsoid.show = new ConstantProperty(false);
           }
           if ((name === 'Sun' || name === 'Moon') && entity.label) {
@@ -4695,6 +4694,29 @@ export default function App() {
             restoredLabel.backgroundColor = new ConstantProperty(new Color(0.02, 0.04, 0.08, 0.82));
             restoredLabel.backgroundPadding = new ConstantProperty(new Cartesian2(5, 3));
             entity.label = restoredLabel;
+          }
+
+          // PLANET_AXIAL_ROTATION_ASSIGNMENT_V2
+          // A separate orientation animates the textured 3D sphere; its DE441
+          // position remains controlled exclusively by celestialRenderPositionsRef.
+          const spinConfig = PLANET_VISUAL_SPIN[name];
+          if (spinConfig && Number.isFinite(spinConfig.periodSeconds) && spinConfig.periodSeconds !== 0) {
+            let rotationProperty = planetRotationPropertiesRef.current[name];
+            if (!rotationProperty) {
+              rotationProperty = new CallbackProperty(() => {
+                const angle = ((performance.now() / 1000) / spinConfig.periodSeconds) * Math.PI * 2;
+                const axialTilt = Quaternion.fromAxisAngle(
+                  Cartesian3.UNIT_X,
+                  CesiumMath.toRadians(spinConfig.axialTiltDeg),
+                );
+                const spin = Quaternion.fromAxisAngle(Cartesian3.UNIT_Z, angle);
+                return Quaternion.multiply(axialTilt, spin, new Quaternion());
+              }, false);
+              planetRotationPropertiesRef.current[name] = rotationProperty;
+            }
+            if (entity.orientation !== rotationProperty) {
+              entity.orientation = rotationProperty;
+            }
           }
         }
 
@@ -7162,3 +7184,11 @@ export default function App() {
 }
 
 // WEATHER_GROUND_VIEW_ONLY_V2
+
+// PLANET_TEXTURE_PERSISTENT_MATERIAL_AND_AXIAL_SPIN_V2
+
+// PLANET_TEXTURE_STABLE_URL_MATERIAL_AND_AXIAL_SPIN_V4
+
+// PLANET_ELLIPSOIDS_HIDDEN_BILLBOARD_RENDERER_V5
+
+// PLANETARY_GPU_SPHERES_APP_V8

@@ -93,11 +93,18 @@ function loadImage(url: string): Promise<HTMLImageElement> {
 }
 
 /** Project an equirectangular lunar texture onto a camera-facing disc. */
-function projectEquirectangularToDisc(source: HTMLImageElement): HTMLCanvasElement {
+function projectEquirectangularToDisc(
+  source: HTMLImageElement,
+  maxSourceWidth = Number.POSITIVE_INFINITY,
+  longitudeRotationRad = 0,
+): HTMLCanvasElement {
   const size = DISC_SIZE;
+  const originalWidth = source.naturalWidth || source.width;
+  const originalHeight = source.naturalHeight || source.height;
+  const scale = Math.min(1, maxSourceWidth / Math.max(1, originalWidth));
   const sourceCanvas = document.createElement('canvas');
-  sourceCanvas.width = source.naturalWidth || source.width;
-  sourceCanvas.height = source.naturalHeight || source.height;
+  sourceCanvas.width = Math.max(1, Math.round(originalWidth * scale));
+  sourceCanvas.height = Math.max(1, Math.round(originalHeight * scale));
   const sourceContext = sourceCanvas.getContext('2d', { willReadFrequently: true });
   if (!sourceContext) throw new Error('Could not read the lunar texture.');
   sourceContext.drawImage(source, 0, 0, sourceCanvas.width, sourceCanvas.height);
@@ -123,9 +130,9 @@ function projectEquirectangularToDisc(source: HTMLImageElement): HTMLCanvasEleme
       const r2 = nx * nx + ny * ny;
       if (r2 > 1) continue;
       const nz = Math.sqrt(Math.max(0, 1 - r2));
-      const longitude = Math.atan2(nx, nz);
+      const longitude = Math.atan2(nx, nz) + longitudeRotationRad;
       const latitude = Math.asin(clamp(ny, -1, 1));
-      const u = ((longitude / TWO_PI + 0.5) * sw) % sw;
+      const u = (((longitude / TWO_PI + 0.5) % 1 + 1) % 1) * sw;
       const v = clamp((0.5 - latitude / PI) * (sh - 1), 0, sh - 1);
       const x0 = Math.floor(u) % sw;
       const x1 = (x0 + 1) % sw;
@@ -300,6 +307,7 @@ export class CelestialDiscRenderer {
     });
     void this.loadMoonTexture();
   }
+
 
   private async loadMoonTexture(): Promise<void> {
     try {
@@ -576,3 +584,11 @@ export class CelestialDiscRenderer {
     }
   }
 }
+
+// PLANET_CANVAS_BILLBOARD_TEXTURE_RENDERER_V5
+
+// PLANET_BILLBOARD_NO_PER_FRAME_CANVAS_V6_1
+
+// PLANET_BILLBOARD_CESIUM_140_TYPES_V6_2
+
+// PLANET_BILLBOARD_LAYER_REMOVED_FOR_GPU_SPHERES_V8
