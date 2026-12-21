@@ -1272,7 +1272,7 @@ export default function App() {
   const showUmbraConeRef = useRef(false);
   const showPenumbraConeRef = useRef(false);
   const showAntumbraConeRef = useRef(false);
-  const showUmbraGroundProjectionRef = useRef(false);
+  const showUmbraGroundProjectionRef = useRef(true);
   const showPenumbraGroundProjectionRef = useRef(false);
   const showAntumbraGroundProjectionRef = useRef(false);
   const celestialHorizonDipRef = useRef(0);
@@ -1355,7 +1355,7 @@ export default function App() {
   const [showUmbraCone, setShowUmbraCone] = useState(false);
   const [showPenumbraCone, setShowPenumbraCone] = useState(false);
   const [showAntumbraCone, setShowAntumbraCone] = useState(false);
-  const [showUmbraGroundProjection, setShowUmbraGroundProjection] = useState(false);
+  const [showUmbraGroundProjection, setShowUmbraGroundProjection] = useState(true);
   const [showPenumbraGroundProjection, setShowPenumbraGroundProjection] = useState(false);
   const [showAntumbraGroundProjection, setShowAntumbraGroundProjection] = useState(false);
   // SKY_COORDINATE_GRIDS_STELLARIUM_V1
@@ -3839,37 +3839,33 @@ export default function App() {
               ? Cartesian3.clone(celestialDirectionsEnu[opticsTargetRef.current], new Cartesian3())
               : new Cartesian3(...trackedBody.direction_enu);
             Cartesian3.normalize(directionEnu, directionEnu);
-            // Preserve camera roll continuously as the target crosses zenith.
-            // Project the previous camera-up vector into the new view plane.
-            const anchorToDroneEnu = Matrix4.inverseTransformation(droneEnuToAnchor, new Matrix4());
-            const previousUpEnu = Matrix4.multiplyByPointAsVector(
-              anchorToDroneEnu,
-              current.camera.up,
-              new Cartesian3(),
-            );
+            // LEVEL_CELESTIAL_TRACKING_HORIZON_V1
+            // Use local zenith as screen-up so the astronomical horizon stays
+            // horizontal instead of preserving roll accumulated by the camera.
+            // directionEnu is expressed in East/North/Up coordinates.
+            const localZenith = new Cartesian3(0, 0, 1);
             upEnu = Cartesian3.subtract(
-              previousUpEnu,
+              localZenith,
               Cartesian3.multiplyByScalar(
                 directionEnu,
-                Cartesian3.dot(previousUpEnu, directionEnu),
+                Cartesian3.dot(localZenith, directionEnu),
                 new Cartesian3(),
               ),
               new Cartesian3(),
             );
-            if (Cartesian3.magnitudeSquared(upEnu) < 1e-10) {
-              const fallbackUp = new Cartesian3(0, 0, 1);
+            // At/very near zenith the projected zenith vector approaches zero.
+            // Use local north as a deterministic roll reference in that case.
+            if (Cartesian3.magnitudeSquared(upEnu) < 1e-6) {
+              const localNorth = new Cartesian3(0, 1, 0);
               upEnu = Cartesian3.subtract(
-                fallbackUp,
+                localNorth,
                 Cartesian3.multiplyByScalar(
                   directionEnu,
-                  Cartesian3.dot(fallbackUp, directionEnu),
+                  Cartesian3.dot(localNorth, directionEnu),
                   new Cartesian3(),
                 ),
                 new Cartesian3(),
               );
-              if (Cartesian3.magnitudeSquared(upEnu) < 1e-10) {
-                upEnu = new Cartesian3(0, 1, 0);
-              }
             }
             Cartesian3.normalize(upEnu, upEnu);
           } else if (cameraModeRef.current === 'ground') {
