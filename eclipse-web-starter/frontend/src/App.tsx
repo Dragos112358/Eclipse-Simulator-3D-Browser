@@ -720,10 +720,48 @@ function formatHudDateTime(value: Date | null): { date: string; time: string } {
   return { date, time };
 }
 
+function parseAstronomicalUtc(value: string): {
+  year: string;
+  month: string;
+  day: string;
+  hour: string;
+  minute: string;
+  second: string;
+  fraction: string;
+} | null {
+  // The backend can emit e.g. -13000-10-10T19:59:18.123456Z.
+  // Such a year is valid for this simulator, but not accepted consistently by JS Date.
+  const match = value.match(/^([+-]\d{1,6}|\d{4,})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?Z$/);
+  if (!match) return null;
+  return {
+    year: match[1],
+    month: match[2],
+    day: match[3],
+    hour: match[4],
+    minute: match[5],
+    second: match[6],
+    fraction: match[7] ?? '',
+  };
+}
+
 function formatUtc(value: string): string {
+  const astronomical = parseAstronomicalUtc(value);
+  if (astronomical) {
+    const fraction = astronomical.fraction.replace(/0+$/, '');
+    const seconds = `${astronomical.second}${fraction ? `.${fraction}` : ''}`;
+    return `${astronomical.year}-${astronomical.month}-${astronomical.day} ${astronomical.hour}:${astronomical.minute}:${seconds} UTC`;
+  }
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   return `${date.toISOString().replace('T', ' ').replace('Z', '')} UTC`;
+}
+
+function formatUtcClock(value: string): string {
+  const astronomical = parseAstronomicalUtc(value);
+  if (astronomical) return `${astronomical.hour}:${astronomical.minute}:${astronomical.second}`;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '—';
+  return date.toISOString().slice(11, 19);
 }
 
 /** NOAA-style solar position used to point the observation camera at the Sun. */
@@ -6858,7 +6896,7 @@ export default function App() {
                     <div className="local-visibility-stats">
                       <div><span>SUN ALT</span><strong>{result.sun_altitude_deg.toFixed(1)}°</strong></div>
                       <div><span>SUN AZI</span><strong>{result.sun_azimuth_deg.toFixed(1)}°</strong></div>
-                      <div><span>MAX UTC</span><strong>{result.maximum_utc ? new Date(result.maximum_utc).toISOString().slice(11, 19) : '—'}</strong></div>
+                      <div><span>MAX UTC</span><strong>{result.maximum_utc ? formatUtcClock(result.maximum_utc) : '—'}</strong></div>
                     </div>
                   </div>
                 </div>
