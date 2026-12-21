@@ -274,13 +274,42 @@ class EclipseEngine:
                 "source": "Server/Server.py (original function definitions, isolated from UDP bootstrap)",
             }
 
-    def calculate_path(self, *, year: int, month: int, day: int,
-                       hour: int = 12, minute: int = 0, second: float = 0.0) -> dict[str, Any]:
-        # Return the original Skyfield centreline plus a WGS84 ground corridor.
+    def calculate_path(
+        self,
+        *,
+        year: int | None = None,
+        month: int | None = None,
+        day: int | None = None,
+        hour: int = 12,
+        minute: int = 0,
+        second: float = 0.0,
+        jd_tt: float | None = None,
+        ref_year: int | None = None,
+        ref_month: int | None = None,
+    ) -> dict[str, Any]:
+        # CATALOG_DE441_MAXIMUM_POINT_V1
+        # The catalogue JD(TT) is the authoritative seed for ancient eclipses.
+        # Avoid converting TT -> calendar date -> UT -> TT before finding the path.
         import math
         m = self._get_module()
         with self._lock:
-            t = m.build_tt_time(year, month, day, hour, minute, second)
+            if jd_tt is not None:
+                jd_tt = float(jd_tt)
+                if not math.isfinite(jd_tt):
+                    raise ValueError("jd_tt must be a finite Julian Date.")
+                if ref_year is None or ref_month is None:
+                    raise ValueError("ref_year and ref_month are required with jd_tt.")
+                reference_year = int(ref_year)
+                reference_month = int(ref_month)
+                if not (-13200 <= reference_year <= 17191 and 1 <= reference_month <= 12):
+                    raise ValueError("Invalid reference year/month for Delta-T conversion.")
+                t = m.ts.tt_jd(jd_tt)
+            else:
+                if year is None or month is None or day is None:
+                    raise ValueError("Supply either jd_tt or year/month/day.")
+                reference_year = int(year)
+                reference_month = int(month)
+                t = m.build_tt_time(year, month, day, hour, minute, second)
             m.global_best_jd = None
 
             # Search the complete UTC date for the geometric maximum.
@@ -294,6 +323,35 @@ class EclipseEngine:
                 if sep < min_sep:
                     min_sep, best_jd = sep, curr
                 curr += 2.0 / 1440.0
+
+            # CATALOG_DE441_MAXIMUM_REFINEMENT_V1
+            # Refine the coarse 2-minute minimum so the returned position/time
+            # is not quantised to the catalogue/path scan interval.
+            def _separation_at(jd_value: float) -> float:
+                trial = m.ts.tt_jd(float(jd_value))
+                sun_apparent = m.earth.at(trial).observe(m.sun).apparent()
+                moon_apparent = m.earth.at(trial).observe(m.moon).apparent()
+                return float(sun_apparent.separation_from(moon_apparent).degrees)
+
+            left = max(float(t.tt) - 0.5, float(best_jd) - 2.0 / 1440.0)
+            right = min(float(t.tt) + 0.5, float(best_jd) + 2.0 / 1440.0)
+            if right > left:
+                golden = (math.sqrt(5.0) - 1.0) / 2.0
+                x1 = right - golden * (right - left)
+                x2 = left + golden * (right - left)
+                f1 = _separation_at(x1)
+                f2 = _separation_at(x2)
+                for _ in range(40):
+                    if f1 <= f2:
+                        right, x2, f2 = x2, x1, f1
+                        x1 = right - golden * (right - left)
+                        f1 = _separation_at(x1)
+                    else:
+                        left, x1, f1 = x1, x2, f2
+                        x2 = left + golden * (right - left)
+                        f2 = _separation_at(x2)
+                best_jd = (left + right) * 0.5
+                min_sep = _separation_at(best_jd)
 
             if min_sep >= 1.5:
                 return {
@@ -396,6 +454,25 @@ class EclipseEngine:
                                    "eclipse_type": "none", "maximum_tt_jd": float(best_jd)},
                 }
 
+            # CATALOG_DE441_MAXIMUM_POINT_METADATA_V1
+            # Convert the exact DE441 shadow-axis intersection from ITRS/ECEF
+            # to geodetic WGS84 coordinates.
+            surface_x, surface_y, surface_z = (float(surface_hit[0]), float(surface_hit[1]), float(surface_hit[2]))
+            surface_p = math.hypot(surface_x, surface_y)
+            greatest_eclipse_longitude = math.degrees(math.atan2(surface_y, surface_x))
+            greatest_eclipse_latitude = math.degrees(math.atan2(
+                surface_z * earth_a_km * earth_a_km,
+                surface_p * earth_c_km * earth_c_km,
+            ))
+
+            maximum_time = m.ts.tt_jd(float(best_jd))
+            if m.uses_custom_deltat(reference_year):
+                maximum_delta_t = float(m.delta_t_seconds(reference_year, reference_month))
+                maximum_ut_jd = float(best_jd) - maximum_delta_t / 86400.0
+            else:
+                maximum_ut_jd = float(maximum_time.ut1)
+            maximum_utc = self._time_iso(m, maximum_time, reference_year, reference_month)
+
             moon_radius_km = float(getattr(m, "RADIUS_MOON_XAVIER", 1736.65))
             sun_radius_km = float(getattr(m, "RADIUS_SUN_KM", 696000.0))
             moon_to_surface_km = float(np.linalg.norm(surface_hit - moon_pos))
@@ -481,9 +558,19 @@ class EclipseEngine:
             ]
             return {
                 "type": "FeatureCollection", "features": features,
-                "properties": {"eclipse_type": eclipse_type, "maximum_tt_jd": float(best_jd),
-                               "points": len(points), "source_function": "calculate_path_for_udp",
-                               "band_width_km_min": min(widths_km), "band_width_km_max": max(widths_km)},
+                "properties": {
+                    # CATALOG_DE441_MAXIMUM_POINT_RESULT_V1
+                    "eclipse_type": eclipse_type,
+                    "maximum_tt_jd": float(best_jd),
+                    "maximum_ut_jd": maximum_ut_jd,
+                    "maximum_utc": maximum_utc,
+                    "greatest_eclipse_latitude": greatest_eclipse_latitude,
+                    "greatest_eclipse_longitude": greatest_eclipse_longitude,
+                    "points": len(points),
+                    "source_function": "calculate_path_for_udp",
+                    "band_width_km_min": min(widths_km),
+                    "band_width_km_max": max(widths_km),
+                },
             }
 
 

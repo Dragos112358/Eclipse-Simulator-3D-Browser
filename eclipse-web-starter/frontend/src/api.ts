@@ -37,6 +37,10 @@ export type EclipsePathResponse = FeatureCollection & {
     message?: string;
     eclipse_type?: 'total' | 'annular' | 'partial' | 'none' | string;
     maximum_tt_jd?: number;
+    maximum_ut_jd?: number;
+    maximum_utc?: string;
+    greatest_eclipse_latitude?: number;
+    greatest_eclipse_longitude?: number;
     points?: number;
     source_function?: string;
     band_width_km_min?: number;
@@ -72,7 +76,11 @@ async function postJson<T>(path: string, payload: unknown): Promise<T> {
 
 export const calculateLocal = (payload: EclipsePayload) => postJson<EclipseResult>('/api/v1/eclipse/local', payload);
 // ECLIPSE_PATH_MAP_V1
-export const calculatePath = (payload: Pick<EclipsePayload, 'date' | 'hour' | 'minute' | 'second'>) =>
+export type EclipsePathRequest =
+  | Pick<EclipsePayload, 'date' | 'hour' | 'minute' | 'second'>
+  | { jd_tt: number; ref_year: number; ref_month: number };
+
+export const calculatePath = (payload: EclipsePathRequest) =>
   postJson<EclipsePathResponse>('/api/v1/eclipse/path', payload);
 
 export type LocationSearchResult = {

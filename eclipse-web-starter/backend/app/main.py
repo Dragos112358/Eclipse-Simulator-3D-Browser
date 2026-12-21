@@ -38,7 +38,12 @@ class EclipseRequest(BaseModel):
 
 
 class PathRequest(BaseModel):
-    date: str = Field(min_length=10, max_length=13)
+    # CATALOG_DE441_MAXIMUM_PATHREQUEST_V1
+    # Existing date/hour requests remain supported; catalogue VIEW can send JD(TT) directly.
+    date: str | None = Field(default=None, min_length=10, max_length=13)
+    jd_tt: float | None = None
+    ref_year: int | None = Field(default=None, ge=-13200, le=17191)
+    ref_month: int | None = Field(default=None, ge=1, le=12)
     hour: int = Field(default=12, ge=0, le=23)
     minute: int = Field(default=0, ge=0, le=59)
     second: float = Field(default=0.0, ge=0, lt=60)
@@ -177,6 +182,17 @@ def calculate_path(payload: PathRequest):
     if not engine.ready:
         raise HTTPException(status_code=503, detail=getattr(app.state, "startup_error", "Engine not initialized"))
     try:
+        # CATALOG_DE441_MAXIMUM_API_ROUTE_V1
+        if payload.jd_tt is not None:
+            if payload.ref_year is None or payload.ref_month is None:
+                raise ValueError("ref_year and ref_month are required with jd_tt.")
+            return engine.calculate_path(
+                jd_tt=payload.jd_tt,
+                ref_year=payload.ref_year,
+                ref_month=payload.ref_month,
+            )
+        if payload.date is None:
+            raise ValueError("Supply date or jd_tt.")
         year, month, day = parse_astronomical_date(payload.date)
         return engine.calculate_path(
             year=year, month=month, day=day,

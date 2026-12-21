@@ -4883,7 +4883,7 @@ export default function App() {
     }
   };
 
-  const handleCityTeleport = useCallback((event: EclipseCatalogEvent, city: EclipseCityRow) => {
+  const handleCityTeleport = useCallback((event: EclipseCatalogEvent, city: EclipseCityRow, exactJdUtOverride?: number) => {
     const lat = Number(city.latitude);
     const lon = wrapLongitude(Number(city.longitude));
     if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lon)) {
@@ -4909,7 +4909,16 @@ export default function App() {
     const eventJdUt = Number.isFinite(event.jd_ut)
       ? Number(event.jd_ut)
       : calendarDateToJulianDay(event.year, event.month, event.day, event.hour_decimal_utc);
-    const targetJdUt = eventJdUt + deltaHours / 24;
+    // CATALOG_CITY_OFFSET_MINUTES_V1
+    // offset_minutes is the solver's signed local-maximum offset from the
+    // event centre in TT. Adding it to absolute JD_UT preserves day rollover;
+    // unlike max_utc_hour subtraction, it never wraps away the date.
+    const localOffsetMinutes = Number(city.offset_minutes);
+    const targetJdUt = Number.isFinite(exactJdUtOverride)
+      ? Number(exactJdUtOverride)
+      : Number.isFinite(localOffsetMinutes)
+        ? eventJdUt + localOffsetMinutes / 1440
+        : eventJdUt + deltaHours / 24;
     const targetCalendar = julianDayToCalendarParts(targetJdUt);
     const utcHour = targetCalendar.hour;
     const utcMinute = targetCalendar.minute;
@@ -5075,14 +5084,50 @@ export default function App() {
     currentViewer.scene.requestRender();
   }, []);
 
-  // ECLIPSE_CATALOG_VIEW_MAXIMUM_V2
-  // VIEW moves to the catalogue's global eclipse maximum: the central solar
-  // maximum point or the sub-lunar point for a lunar eclipse.
-  const handleCatalogView = useCallback((event: EclipseCatalogEvent) => {
-    const latitude = Number(event.latitude);
-    const longitude = Number(event.longitude);
+  // CATALOG_VIEW_USE_DE441_MAXIMUM_V1
+  // Solar VIEW resolves the ground point and instant from the same DE441
+  // shadow-axis calculation that produces the displayed central band.
+  // Lunar VIEW retains the catalogue sub-lunar point.
+  const handleCatalogView = useCallback(async (event: EclipseCatalogEvent) => {
+    let latitude = Number(event.latitude);
+    let longitude = Number(event.longitude);
+    let targetJdUt = Number.isFinite(event.jd_ut)
+      ? Number(event.jd_ut)
+      : calendarDateToJulianDay(event.year, event.month, event.day, event.hour_decimal_utc);
+
+    if (event.kind === 'solar' && Number.isFinite(event.jd_tt)) {
+      setMapNotice(`Resolving the exact DE441 greatest-eclipse point for ${event.name}…`);
+      try {
+        const exactPath = await calculatePath({
+          jd_tt: Number(event.jd_tt),
+          ref_year: event.year,
+          ref_month: event.month,
+        });
+        const properties = exactPath.properties;
+        const exactLatitude = Number(properties?.greatest_eclipse_latitude);
+        const exactLongitude = Number(properties?.greatest_eclipse_longitude);
+        const exactUtJd = Number(properties?.maximum_ut_jd);
+        if (
+          Number.isFinite(exactLatitude) && exactLatitude >= -90 && exactLatitude <= 90 &&
+          Number.isFinite(exactLongitude) && Number.isFinite(exactUtJd)
+        ) {
+          latitude = exactLatitude;
+          longitude = exactLongitude;
+          targetJdUt = exactUtJd;
+        } else {
+          setMapNotice(
+            `DE441 did not return an Earth-intersecting central shadow axis for ${event.name}; using the catalogue reference point.`,
+          );
+        }
+      } catch (pathError) {
+        setMapNotice(
+          `Could not refine ${event.name} against the DE441 ground path: ${errorMessage(pathError)}. Using the catalogue reference point.`,
+        );
+      }
+    }
+
     if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90 || !Number.isFinite(longitude)) {
-      setMapNotice(`Cannot view ${event.name}: the catalogue's global maximum coordinates are invalid.`);
+      setMapNotice(`Cannot view ${event.name}: the global maximum coordinates are invalid.`);
       return;
     }
 
@@ -5090,7 +5135,7 @@ export default function App() {
     const isTotalSolar = event.kind === 'solar' && event.eclipse_type === 'total';
     const syntheticCity: EclipseCityRow = {
       rank: 1,
-      city: event.kind === 'solar' ? 'Greatest eclipse' : 'Sub-lunar point',
+      city: event.kind === 'solar' ? 'DE441 greatest eclipse' : 'Sub-lunar point',
       country: 'Global maximum',
       latitude,
       longitude: wrapLongitude(longitude),
@@ -5102,7 +5147,7 @@ export default function App() {
       central: true,
       total: isTotalLunar || isTotalSolar,
     };
-    handleCityTeleport(event, syntheticCity);
+    handleCityTeleport(event, syntheticCity, targetJdUt);
   }, [handleCityTeleport]);
 
   const handleApplyLocationPlacement = useCallback((location: { latitude: number; longitude: number; elevation_m: number }) => {
