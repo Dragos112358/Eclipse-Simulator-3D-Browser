@@ -2631,6 +2631,24 @@ export default function App() {
     const host = globeHost.current;
     if (!host) return undefined;
 
+    // CESIUM_SESSION_TARGET_RESET_V6
+    // A tracked body and its saved camera pose belong to exactly one Viewer.
+    // Never carry those references across a destroyed/recreated WebGL context.
+    opticsModeRef.current = false;
+    opticsTargetRef.current = 'Free (None)';
+    opticsSavedPoseRef.current = null;
+    opticsOpenRef.current = false;
+    astronomicalTelemetryTargetRef.current = null;
+    astronomicalTelemetryOpenRef.current = false;
+    celestialFrameTargetsEcefRef.current = {};
+    celestialPositionsRef.current = {};
+    celestialRenderPositionsRef.current = {};
+    celestialRenderRadiiRef.current = {};
+    setOpticsTarget('Free (None)');
+    setOpticsBodyInfo(null);
+    setAstronomicalTelemetryBody(null);
+    setAstronomicalTelemetryOpen(false);
+
     let cancelled = false;
     let viewer: Viewer | null = null;
     let clickHandler: ScreenSpaceEventHandler | null = null;
@@ -4087,8 +4105,15 @@ export default function App() {
               Cartesian3.divideByScalar(directionAnchor, directionLength, directionAnchor);
               Cartesian3.clone(directionAnchor, camera.direction);
 
-              // Keep roll stable by projecting the previous up vector onto the new view plane.
-              const upAnchor = Cartesian3.clone(camera.up, new Cartesian3());
+              // CELESTIAL_TRACKING_STABLE_LOCAL_UP_AND_STAR_LABELS_V7
+              // Do not parallel-transport the previous camera up vector: it is
+              // reset by the drone chase-camera writer every frame, which makes
+              // the tracking camera inherit heading changes as roll/spin.
+              // Build a deterministic horizon frame from the fixed ENU anchor.
+              const preferredUp = Math.abs(camera.direction.z) > 0.9999
+                ? Cartesian3.UNIT_Y
+                : Cartesian3.UNIT_Z;
+              const upAnchor = Cartesian3.clone(preferredUp, new Cartesian3());
               Cartesian3.subtract(
                 upAnchor,
                 Cartesian3.multiplyByScalar(
@@ -4098,20 +4123,8 @@ export default function App() {
                 ),
                 upAnchor,
               );
-              if (Cartesian3.magnitudeSquared(upAnchor) < 1e-10) {
-                Cartesian3.clone(Cartesian3.UNIT_Z, upAnchor);
-                Cartesian3.subtract(
-                  upAnchor,
-                  Cartesian3.multiplyByScalar(
-                    camera.direction,
-                    Cartesian3.dot(upAnchor, camera.direction),
-                    new Cartesian3(),
-                  ),
-                  upAnchor,
-                );
-              }
-              if (Cartesian3.magnitudeSquared(upAnchor) < 1e-10) {
-                Cartesian3.clone(Cartesian3.UNIT_Y, upAnchor);
+              if (Cartesian3.magnitudeSquared(upAnchor) < 1e-12) {
+                Cartesian3.clone(Cartesian3.UNIT_X, upAnchor);
                 Cartesian3.subtract(
                   upAnchor,
                   Cartesian3.multiplyByScalar(
@@ -4496,6 +4509,14 @@ export default function App() {
       if (viewer && onCelestialPreRender) viewer.scene.preRender.removeEventListener(onCelestialPreRender);
       lastDroneFrameTimestamp = null;
       clearFlightKeys();
+      // CESIUM_SESSION_TARGET_RESET_V6: detach session-owned camera target state
+      // before destroying any renderer or the Viewer that owns its GPU context.
+      opticsModeRef.current = false;
+      opticsTargetRef.current = 'Free (None)';
+      opticsSavedPoseRef.current = null;
+      opticsOpenRef.current = false;
+      astronomicalTelemetryTargetRef.current = null;
+      astronomicalTelemetryOpenRef.current = false;
       if (clickHandler && !clickHandler.isDestroyed()) clickHandler.destroy();
       if (viewer && onClockTick) viewer.clock.onTick.removeEventListener(onClockTick);
       if (viewer && onSceneRenderError) viewer.scene.renderError.removeEventListener(onSceneRenderError);
@@ -4646,16 +4667,16 @@ export default function App() {
               label: {
                 text: name,
                 show: true,
-                font: 'bold 14px sans-serif',
-                fillColor: Color.WHITE,
-                outlineColor: Color.BLACK,
-                outlineWidth: 4,
+                // Match named-star labels: clean text, black outline, no badge.
+                font: '14px sans-serif',
+                fillColor: Color.fromCssColorString('#f0f5ff') ?? Color.WHITE,
+                outlineColor: Color.BLACK.withAlpha(0.94),
+                outlineWidth: 2,
                 style: LabelStyle.FILL_AND_OUTLINE,
-                pixelOffset: new Cartesian2(0, -24),
+                pixelOffset: new Cartesian2(0, -8),
+                // Planet proxies are real 3D meshes, so keep their names above the sphere.
                 disableDepthTestDistance: Number.POSITIVE_INFINITY,
-                showBackground: true,
-                backgroundColor: new Color(0.02, 0.04, 0.08, 0.82),
-                backgroundPadding: new Cartesian2(5, 3),
+                showBackground: false,
               },
             });
           } else {
@@ -4696,22 +4717,42 @@ export default function App() {
             entity.label.disableDepthTestDistance = new ConstantProperty(Number.POSITIVE_INFINITY);
           }
 
+          // Planet names use the plain named-star label treatment, not the old
+          // boxed HUD badge. Restyle existing entities once after hot reload too.
+          if (name !== 'Sun' && name !== 'Moon' && entity.label) {
+            const planetLabel = entity.label;
+            const currentFont = planetLabel.font instanceof ConstantProperty
+              ? planetLabel.font.getValue(currentViewer.clock.currentTime)
+              : planetLabel.font;
+            const currentBackground = planetLabel.showBackground instanceof ConstantProperty
+              ? planetLabel.showBackground.getValue(currentViewer.clock.currentTime)
+              : planetLabel.showBackground;
+            if (currentFont !== '14px sans-serif' || currentBackground !== false) {
+              planetLabel.font = new ConstantProperty('14px sans-serif');
+              planetLabel.fillColor = new ConstantProperty(Color.fromCssColorString('#f0f5ff') ?? Color.WHITE);
+              planetLabel.outlineColor = new ConstantProperty(Color.BLACK.withAlpha(0.94));
+              planetLabel.outlineWidth = new ConstantProperty(2);
+              planetLabel.style = new ConstantProperty(LabelStyle.FILL_AND_OUTLINE);
+              planetLabel.pixelOffset = new ConstantProperty(new Cartesian2(0, -8));
+              planetLabel.disableDepthTestDistance = new ConstantProperty(Number.POSITIVE_INFINITY);
+              planetLabel.showBackground = new ConstantProperty(false);
+            }
+          }
+
           // Restore a missing label once. Do not recreate its Property objects
           // on every ephemeris response.
           if (!entity.label) {
             const restoredLabel = new LabelGraphics();
             restoredLabel.text = new ConstantProperty(name);
             restoredLabel.show = new ConstantProperty(true);
-            restoredLabel.font = new ConstantProperty('bold 14px sans-serif');
-            restoredLabel.fillColor = new ConstantProperty(Color.WHITE);
-            restoredLabel.outlineColor = new ConstantProperty(Color.BLACK);
-            restoredLabel.outlineWidth = new ConstantProperty(4);
+            restoredLabel.font = new ConstantProperty('14px sans-serif');
+            restoredLabel.fillColor = new ConstantProperty(Color.fromCssColorString('#f0f5ff') ?? Color.WHITE);
+            restoredLabel.outlineColor = new ConstantProperty(Color.BLACK.withAlpha(0.94));
+            restoredLabel.outlineWidth = new ConstantProperty(2);
             restoredLabel.style = new ConstantProperty(LabelStyle.FILL_AND_OUTLINE);
-            restoredLabel.pixelOffset = new ConstantProperty(new Cartesian2(0, -24));
+            restoredLabel.pixelOffset = new ConstantProperty(new Cartesian2(0, -8));
             restoredLabel.disableDepthTestDistance = new ConstantProperty(Number.POSITIVE_INFINITY);
-            restoredLabel.showBackground = new ConstantProperty(true);
-            restoredLabel.backgroundColor = new ConstantProperty(new Color(0.02, 0.04, 0.08, 0.82));
-            restoredLabel.backgroundPadding = new ConstantProperty(new Cartesian2(5, 3));
+            restoredLabel.showBackground = new ConstantProperty(false);
             entity.label = restoredLabel;
           }
 

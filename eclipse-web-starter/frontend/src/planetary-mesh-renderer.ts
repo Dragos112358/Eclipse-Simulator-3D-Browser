@@ -68,14 +68,23 @@ export class PlanetaryMeshRenderer {
     textureUrl: string,
     state: PlanetMeshState,
   ): Promise<void> {
+    // PLANETARY_ASYNC_MATERIAL_DISPOSE_V6
+    // The image material can finish loading after the owning Viewer was destroyed.
+    // Keep ownership explicit so that late completions cannot retain old-session
+    // texture resources or hand them to a different WebGL context.
+    let material: Material | null = null;
+    let materialTransferredToPrimitive = false;
     try {
       // Cesium loads the source image into a GPU texture once. The image is not
       // drawn into a canvas and is never re-encoded during animation.
-      const material = await Material.fromTypeAsync('Image', {
+      material = await Material.fromTypeAsync('Image', {
         image: textureUrl,
         repeat: new Cartesian2(1, 1),
       });
-      if (this.destroyed || this.viewer.isDestroyed()) return;
+      if (this.destroyed || this.viewer.isDestroyed()) {
+        if (!material.isDestroyed()) material.destroy();
+        return;
+      }
 
       const appearance = new MaterialAppearance({
         material,
@@ -108,9 +117,13 @@ export class PlanetaryMeshRenderer {
         shadows: ShadowMode.DISABLED,
       });
       state.primitive = this.viewer.scene.primitives.add(primitive);
+      materialTransferredToPrimitive = true;
       this.viewer.scene.requestRender();
       console.info(`[Planet GPU sphere] ${name}: Image material + EllipsoidGeometry created from ${textureUrl}.`);
     } catch (error) {
+      if (material && !materialTransferredToPrimitive && !material.isDestroyed()) {
+        material.destroy();
+      }
       console.error(`[Planet GPU sphere] ${name}: texture/mesh creation failed for ${textureUrl}.`, error);
     }
   }
