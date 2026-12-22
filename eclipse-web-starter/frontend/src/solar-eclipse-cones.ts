@@ -74,6 +74,9 @@ const DEFAULT_ANTUMBRA_CSS = '#49306A';
 // SOLAR_SHADOW_ANGULAR_COVERAGE_PRECISION_V4
 const GROUND_SHADOW_FRAGMENT_SHADER = String.raw`
 uniform sampler2D colorTexture;
+// SOLAR_GROUND_DEPTH_PUBLIC_SAMPLER_V11
+// PostProcessStage supplies the scene depth via its documented depthTexture input.
+uniform sampler2D depthTexture;
 in vec2 v_textureCoordinates;
 
 uniform vec3 u_sunEcef;
@@ -120,7 +123,7 @@ void main(void)
     // It lets the shader reconstruct the exact terrain/surface point for this
     // pixel, so the shadow is evaluated at the current rendered location.
     vec2 depthUv = (gl_FragCoord.xy - czm_viewport.xy) / czm_viewport.zw;
-    float globeDepth = czm_unpackDepth(texture(czm_globeDepthTexture, depthUv));
+    float globeDepth = czm_unpackDepth(texture(depthTexture, depthUv));
     if (globeDepth <= 0.0) {
         out_FragColor = sceneColor;
         return;
@@ -616,6 +619,7 @@ function rayEllipsoidIntersectionDistance(
  * Ground-shadow coverage is evaluated from the interpolated DE440 ECEF positions
  * on every Cesium render, using the visible globe-depth buffer for surface points.
  */
+// SOLAR_GROUND_DEPTH_PUBLIC_SAMPLER_V11
 export class SolarEclipseShadowCones {
   private readonly viewer: Viewer;
   private conePrimitives: Primitive[] = [];
