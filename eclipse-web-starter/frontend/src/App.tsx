@@ -10,6 +10,8 @@ import {
   ClockRange,
   Color,
   ColorMaterialProperty,
+  IonGeocodeProviderType,
+  createGooglePhotorealistic3DTileset,
   ConstantPositionProperty,
   ConstantProperty,
   Ellipsoid,
@@ -304,9 +306,10 @@ function loadSimulatorSettings(): SimulatorSettings {
 
 const DRONE_MIN_REFERENCE_OFFSET_M = 0.6;
 const DRONE_MAX_REFERENCE_OFFSET_M = 12_000;
+// DRONE_300_KMH_AND_CESIUM_OSM_BUILDINGS_3D_V13
 const DRONE_ACCELERATION_MPS2 = 20;
-const DRONE_AIR_DRAG = 0.025;
-const DRONE_MAX_SPEED_MPS = 100;
+const DRONE_AIR_DRAG = 0.0012; // Low enough to reach 300 km/h under sustained thrust.
+const DRONE_MAX_SPEED_MPS = 300 / 3.6; // Exactly 300 km/h; Shift changes acceleration, not top speed.
 const GROUND_CAMERA_DISTANCE_M = 16;
 const GROUND_CAMERA_HEIGHT_M = 7;
 const GROUND_CAMERA_PITCH_DEG = -12;
@@ -2657,8 +2660,18 @@ export default function App() {
     let cancelled = false;
     let viewer: Viewer | null = null;
     let clickHandler: ScreenSpaceEventHandler | null = null;
-    let fallbackLayer: ImageryLayer | null = null;
-    let ionLayer: ImageryLayer | null = null;
+    // GOOGLE_PHOTOREALISTIC_IMAGERY_LAYER_STATE_V16 — mutable holder keeps async callback updates visible to TS control-flow analysis.
+    const imageryLayerState: { fallback: ImageryLayer | null; ion: ImageryLayer | null } = {
+      fallback: null,
+      ion: null,
+    };
+    const setImageryLayerVisibility = (which: 'fallback' | 'ion', visible: boolean) => {
+      const layer: ImageryLayer | null = imageryLayerState[which];
+      if (layer) layer.show = visible;
+    };
+    // DRONE_300_KMH_AND_CESIUM_OSM_BUILDINGS_3D_V13 — one OSM 3D Tileset belongs to this Viewer only.
+    // GOOGLE_PHOTOREALISTIC_3D_TILES_V15 — one photorealistic mesh tileset belongs to this Viewer only.
+    let photorealisticTileset: Awaited<ReturnType<typeof createGooglePhotorealistic3DTileset>> | null = null;
     let teleportRequestId = 0;
     let telemetryTimer = 0;
     let clockUiTimer = 0;
@@ -2700,12 +2713,12 @@ export default function App() {
     const runtimeIonToken = (startupSettings.cesiumIonToken || CESIUM_ION_TOKEN).trim();
     const showFallbackImagery = (reason?: string) => {
       const current = activeViewer();
-      if (!current || fallbackLayer) return;
+      if (!current || imageryLayerState.fallback) return;
       try {
-        fallbackLayer = current.imageryLayers.addImageryProvider(new OpenStreetMapImageryProvider({
+        imageryLayerState.fallback = current.imageryLayers.addImageryProvider(new OpenStreetMapImageryProvider({
           url: 'https://tile.openstreetmap.org/',
         }));
-        fallbackLayer.show = true;
+        imageryLayerState.fallback.show = true;
         setImageryStatus('OPENSTREETMAP FALLBACK');
         if (reason) setMapNotice(reason);
       } catch (fallbackError) {
@@ -2730,7 +2743,7 @@ export default function App() {
       viewer = new Viewer(host, {
         animation: false,
         timeline: false,
-        geocoder: false,
+        geocoder: IonGeocodeProviderType.GOOGLE,
         homeButton: false,
         sceneModePicker: false,
         baseLayerPicker: false,
@@ -2744,6 +2757,55 @@ export default function App() {
         shouldAnimate: false,
       });
       viewerRef.current = viewer;
+      // GOOGLE_PHOTOREALISTIC_3D_TILES_V15
+      // Google Photorealistic 3D Tiles are textured reality meshes (buildings, roofs,
+      // trees and terrain), not OSM footprint extrusions. The official Cesium helper
+      // streams the partner asset through the already-configured Cesium ion token.
+      if (runtimeIonToken) {
+        void (async () => {
+          let loadedTileset: Awaited<ReturnType<typeof createGooglePhotorealistic3DTileset>> | null = null;
+          try {
+            loadedTileset = await createGooglePhotorealistic3DTileset(
+              { onlyUsingWithGoogleGeocoder: true },
+              {
+                maximumScreenSpaceError: 12,
+                cacheBytes: 768 * 1024 * 1024,
+                maximumCacheOverflowBytes: 256 * 1024 * 1024,
+              },
+            );
+            const current = activeViewer();
+            if (!current) {
+              if (!loadedTileset.isDestroyed()) loadedTileset.destroy();
+              return;
+            }
+            current.scene.primitives.add(loadedTileset);
+            photorealisticTileset = loadedTileset;
+            // Google Photorealistic 3D Tiles include their own terrain and surface
+            // imagery. Keep Cesium's terrain provider alive for sampleTerrainMostDetailed
+            // (drone AGL), but hide the duplicate globe/imagery renderer.
+            if (current.scene.globe) current.scene.globe.show = false;
+            setImageryLayerVisibility('ion', false);
+            setImageryLayerVisibility('fallback', false);
+            current.scene.requestRender();
+            console.info('[Buildings 3D] Google Photorealistic 3D Tiles attached via Cesium ion.');
+          } catch (photorealisticError) {
+            if (loadedTileset && !loadedTileset.isDestroyed()) loadedTileset.destroy();
+            const current = activeViewer();
+            if (current) {
+              if (current.scene.globe) current.scene.globe.show = true;
+              setImageryLayerVisibility('ion', true);
+              setImageryLayerVisibility('fallback', true);
+              current.scene.requestRender();
+              console.error(
+                '[Buildings 3D] Google Photorealistic 3D Tiles could not be loaded. Check Cesium ion token permissions and that Google Photorealistic 3D Tiles are enabled for the account.',
+                photorealisticError,
+              );
+            }
+          }
+        })();
+      } else {
+        console.warn('[Buildings 3D] A Cesium ion token is required for Google Photorealistic 3D Tiles.');
+      }
       // CESIUM_OPTIONAL_SUN_MOON_GUARD_V1
       // These built-in renderers are optional in Cesium's Scene type.
       // Guard them explicitly so strict TypeScript builds remain valid.
@@ -3631,7 +3693,8 @@ export default function App() {
             }
           }
 
-          const maxSpeed = DRONE_MAX_SPEED_MPS * boost;
+          // DRONE_300_KMH_AND_CESIUM_OSM_BUILDINGS_3D_V13 — Shift boosts acceleration only; hard top speed is always 300 km/h.
+          const maxSpeed = DRONE_MAX_SPEED_MPS;
           speedNow = Math.hypot(
             state.velocityEast,
             state.velocityNorth,
@@ -3642,6 +3705,7 @@ export default function App() {
             state.velocityEast *= ratio;
             state.velocityNorth *= ratio;
             state.velocityUp *= ratio;
+            speedNow = maxSpeed;
           }
 
           // Vertical movement is measured from the fixed launch/teleport reference,
@@ -4422,21 +4486,21 @@ export default function App() {
             const provider = await IonImageryProvider.fromAssetId(WORLD_IMAGERY_ASSET_ID, { accessToken: runtimeIonToken });
             const current = activeViewer();
             if (!current) return;
-            ionLayer = current.imageryLayers.addImageryProvider(provider);
-            ionLayer.show = true;
+            imageryLayerState.ion = current.imageryLayers.addImageryProvider(provider);
+            imageryLayerState.ion.show = true;
             provider.errorEvent.addEventListener((providerError) => {
               const active = activeViewer();
               if (!active) return;
               console.error('[Cesium] Imagery tile request failed:', providerError);
-              if (ionLayer) {
-                active.imageryLayers.remove(ionLayer, true);
-                ionLayer = null;
+              if (imageryLayerState.ion) {
+                active.imageryLayers.remove(imageryLayerState.ion, true);
+                imageryLayerState.ion = null;
               }
               showFallbackImagery('Cesium ion imagery failed; using OpenStreetMap as a fallback.');
             });
-            if (fallbackLayer) {
-              current.imageryLayers.remove(fallbackLayer, true);
-              fallbackLayer = null;
+            if (imageryLayerState.fallback) {
+              current.imageryLayers.remove(imageryLayerState.fallback, true);
+              imageryLayerState.fallback = null;
             }
             setImageryStatus('CESIUM ION IMAGERY');
           } catch (imageryError) {
@@ -4540,6 +4604,11 @@ export default function App() {
       starFieldOverlayRef.current = null;
        constellationArtOverlayRef.current?.destroy();
        constellationArtOverlayRef.current = null;
+      // GOOGLE_PHOTOREALISTIC_3D_TILES_V15 — release the per-viewer reality mesh before Viewer teardown.
+      if (viewer && !viewer.isDestroyed() && photorealisticTileset && !photorealisticTileset.isDestroyed()) {
+        viewer.scene.primitives.remove(photorealisticTileset);
+      }
+      photorealisticTileset = null;
       if (viewer && !viewer.isDestroyed()) viewer.destroy();
       viewerRef.current = null;
       terrainProviderRef.current = null;
