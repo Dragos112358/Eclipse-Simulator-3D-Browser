@@ -86,7 +86,7 @@ button { color: inherit; }
 .compass-ring b { position: absolute; top: 50%; left: 50%; width: 4px; height: 4px; transform: translate(-50%,-50%); border-radius: 50%; background: white; }
 .compass-widget small { font: 9px var(--mono); color: #c6d9e3; }
 
-.zoom-controls { position: absolute; z-index: 5; right: 22px; bottom: 86px; display: flex; flex-direction: column; gap: 5px; }
+.zoom-controls { position: absolute; z-index: 5; right: 22px; bottom: 205px; display: flex; flex-direction: column; gap: 5px; }
 .zoom-controls button { display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid rgba(135,184,207,.35); border-radius: 4px; background: rgba(4,17,29,.78); color: #d9edf5; cursor: pointer; backdrop-filter: blur(8px); }
 .zoom-controls svg { width: 17px; height: 17px; }
 .zoom-controls button:hover { color: white; border-color: var(--cyan); }
@@ -94,6 +94,27 @@ button { color: inherit; }
 .bottom-hints { position: absolute; z-index: 4; left: 50%; bottom: 21px; display: flex; align-items: center; gap: 16px; padding: 9px 14px; transform: translateX(-50%); border: 1px solid rgba(130,179,204,.24); border-radius: 5px; background: rgba(4,16,28,.76); color: #9bb3c2; font: 8px var(--mono); letter-spacing: .06em; white-space: nowrap; backdrop-filter: blur(10px); }
 .bottom-hints span { display: flex; align-items: center; gap: 4px; }
 kbd { display: inline-grid; place-items: center; min-width: 17px; height: 18px; padding: 0 4px; border: 1px solid rgba(133,187,209,.35); border-radius: 3px; background: rgba(28,53,73,.8); color: #e0f0f7; font: 8px var(--mono); }
+
+/* VIRTUAL_DRONE_JOYSTICKS_V17 · dual analog controls matching the Unreal touch pads. */
+.virtual-joysticks { position: absolute; inset: 0; z-index: 5; pointer-events: none; }
+.virtual-stick { position: absolute; bottom: 37px; display: grid; place-items: center; width: 140px; height: 140px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: #e8fbff; cursor: grab; pointer-events: auto; touch-action: none; user-select: none; -webkit-user-select: none; }
+.virtual-stick-left { left: 22px; }
+.virtual-stick-right { right: 68px; }
+.virtual-stick-caption { position: absolute; top: -19px; left: 50%; transform: translateX(-50%); color: rgba(226,247,253,.92); font: 700 8px var(--mono); letter-spacing: .13em; white-space: nowrap; text-shadow: 0 1px 5px #000; }
+.virtual-stick-base { position: relative; display: block; width: 100%; height: 100%; border: 2px solid rgba(119,232,242,.85); border-radius: 50%; background: radial-gradient(circle at 42% 34%, rgba(52,176,194,.72), rgba(17,77,98,.78) 58%, rgba(4,27,42,.88)); box-shadow: inset 0 0 0 7px rgba(122,225,235,.16), inset 0 0 25px rgba(81,231,242,.28), 0 7px 25px rgba(0,0,0,.38), 0 0 18px rgba(67,213,228,.16); }
+.virtual-stick-base::before { content: ''; position: absolute; inset: 16%; border: 1px solid rgba(220,250,255,.30); border-radius: 50%; }
+.virtual-stick-axis { position: absolute; left: 50%; top: 50%; display: block; background: rgba(224,248,255,.19); pointer-events: none; }
+.virtual-stick-axis-x { width: 72%; height: 1px; transform: translate(-50%,-50%); }
+.virtual-stick-axis-y { width: 1px; height: 72%; transform: translate(-50%,-50%); }
+.virtual-stick-direction { position: absolute; z-index: 1; color: rgba(226,248,255,.66); font: 700 10px var(--mono); font-style: normal; text-shadow: 0 1px 3px #06202b; }
+.virtual-stick-direction-up { top: 9px; left: 50%; transform: translateX(-50%); }
+.virtual-stick-direction-right { right: 10px; top: 50%; transform: translateY(-50%); }
+.virtual-stick-direction-down { bottom: 9px; left: 50%; transform: translateX(-50%); }
+.virtual-stick-direction-left { left: 10px; top: 50%; transform: translateY(-50%); }
+.virtual-stick-knob { position: absolute; z-index: 2; top: 50%; left: 50%; width: 49px; height: 49px; border: 2px solid rgba(237,254,255,.92); border-radius: 50%; background: radial-gradient(circle at 35% 30%, #fff5bd 0 9%, #f6ca52 22%, #d89c25 62%, #906018 100%); box-shadow: 0 3px 12px rgba(0,0,0,.52), 0 0 0 5px rgba(15,57,76,.58), inset 0 2px 6px rgba(255,255,255,.54); pointer-events: none; }
+.virtual-stick:active { cursor: grabbing; }
+.virtual-stick:focus-visible { outline: 2px solid #fff; outline-offset: 4px; }
+
 .scene-status { position: absolute; z-index: 4; left: 21px; bottom: 21px; display: flex; align-items: center; gap: 8px; color: rgba(206,226,237,.70); font: 8px var(--mono); letter-spacing: .08em; text-shadow: 0 1px 4px #000; pointer-events: none; }
 .scene-status i { width: 3px; height: 3px; border-radius: 50%; background: var(--cyan); }
 .scene-notice { position: absolute; z-index: 5; left: 20px; bottom: 56px; max-width: min(440px, calc(100vw - 40px)); padding: 9px 12px; border: 1px solid rgba(231,177,98,.38); border-radius: 4px; background: rgba(46,31,16,.82); color: #f0d0a1; font: 10px/1.45 var(--mono); }
@@ -168,7 +189,12 @@ kbd { display: inline-grid; place-items: center; min-width: 17px; height: 18px; 
   .compass-needle { height: 40px; }
   .bottom-hints { left: 10px; right: 10px; bottom: 12px; justify-content: center; flex-wrap: wrap; gap: 6px 10px; padding: 7px; transform: none; white-space: normal; font-size: 7px; }
   .scene-status { left: 10px; bottom: 60px; flex-wrap: wrap; max-width: 70%; font-size: 6px; }
-  .zoom-controls { right: 11px; bottom: 70px; }
+  .zoom-controls { right: 11px; bottom: 180px; }
+  .virtual-stick { bottom: 42px; width: 112px; height: 112px; }
+  .virtual-stick-left { left: 10px; }
+  .virtual-stick-right { right: 52px; }
+  .virtual-stick-knob { width: 41px; height: 41px; }
+  .virtual-stick-direction { font-size: 8px; }
   .zoom-controls button { width: 31px; height: 31px; }
   .eclipse-panel { top: 91px; left: 10px; bottom: 67px; width: min(380px, calc(100vw - 20px)); padding: 14px; }
   .scene-notice { left: 10px; bottom: 83px; }

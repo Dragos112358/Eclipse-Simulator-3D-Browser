@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   Cartesian2,
   Cartesian3,
@@ -306,10 +306,12 @@ function loadSimulatorSettings(): SimulatorSettings {
 
 const DRONE_MIN_REFERENCE_OFFSET_M = 0.6;
 const DRONE_MAX_REFERENCE_OFFSET_M = 12_000;
-// DRONE_300_KMH_AND_CESIUM_OSM_BUILDINGS_3D_V13
-const DRONE_ACCELERATION_MPS2 = 20;
-const DRONE_AIR_DRAG = 0.0012; // Low enough to reach 300 km/h under sustained thrust.
+// DRONE_FLIGHT_FEEL_TUNE_V18
+// Faster response with stronger quadratic air resistance; the hard 300 km/h cap is unchanged.
+const DRONE_ACCELERATION_MPS2 = 36;
+const DRONE_AIR_DRAG = 0.0032;
 const DRONE_MAX_SPEED_MPS = 300 / 3.6; // Exactly 300 km/h; Shift changes acceleration, not top speed.
+const DRONE_VIRTUAL_YAW_RATE_RAD_S = CesiumMath.toRadians(110); // Full deflection turns the aircraft at 110°/s.
 const GROUND_CAMERA_DISTANCE_M = 16;
 const GROUND_CAMERA_HEIGHT_M = 7;
 const GROUND_CAMERA_PITCH_DEG = -12;
@@ -1249,6 +1251,98 @@ function EclipseDisc({ result }: { result: EclipseResult }) {
 // REAL_SUN_MOON_TEXTURES_AND_ECLIPSE_OPTICS_V1
 // OVERHEAD_CAMERA_PAN_ZOOM_V1
 // OVERHEAD_CLICK_TERRAIN_FIX_V1
+type VirtualJoystickProps = {
+  side: 'left' | 'right';
+  label: string;
+  onChange: (x: number, y: number) => void;
+};
+
+// VIRTUAL_DRONE_JOYSTICKS_V18: clean, icon-only direction markings; no keyboard-key legends.
+function VirtualJoystick({ side, label, onChange }: VirtualJoystickProps) {
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const activePointerRef = useRef<number | null>(null);
+
+  const updateFromPointer = useCallback((event: ReactPointerEvent<HTMLButtonElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const radiusX = Math.max(1, rect.width * 0.34);
+    const radiusY = Math.max(1, rect.height * 0.34);
+    let x = (event.clientX - (rect.left + rect.width / 2)) / radiusX;
+    let y = (event.clientY - (rect.top + rect.height / 2)) / radiusY;
+    const magnitude = Math.hypot(x, y);
+    if (magnitude > 1) {
+      x /= magnitude;
+      y /= magnitude;
+    }
+    if (Math.hypot(x, y) < 0.045) {
+      x = 0;
+      y = 0;
+    }
+    setOffset({ x, y });
+    onChange(x, y);
+  }, [onChange]);
+
+  const endPointer = useCallback((event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (activePointerRef.current !== event.pointerId) return;
+    activePointerRef.current = null;
+    setOffset({ x: 0, y: 0 });
+    onChange(0, 0);
+  }, [onChange]);
+
+  useEffect(() => {
+    const reset = () => {
+      activePointerRef.current = null;
+      setOffset({ x: 0, y: 0 });
+      onChange(0, 0);
+    };
+    window.addEventListener('blur', reset);
+    return () => {
+      window.removeEventListener('blur', reset);
+      onChange(0, 0);
+    };
+  }, [onChange]);
+
+  return (
+    <button
+      type="button"
+      className={`virtual-stick virtual-stick-${side}`}
+      aria-label={`${label} joystick`}
+      title={label}
+      onPointerDown={(event) => {
+        if (event.pointerType === 'mouse' && event.button !== 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        activePointerRef.current = event.pointerId;
+        try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* pointer may already be captured by the browser */ }
+        updateFromPointer(event);
+      }}
+      onPointerMove={(event) => {
+        if (activePointerRef.current !== event.pointerId) return;
+        event.preventDefault();
+        event.stopPropagation();
+        updateFromPointer(event);
+      }}
+      onPointerUp={endPointer}
+      onPointerCancel={endPointer}
+      onLostPointerCapture={endPointer}
+      onContextMenu={(event) => event.preventDefault()}
+    >
+      <span className="virtual-stick-caption">{label}</span>
+      <span className="virtual-stick-base" aria-hidden="true">
+        <i className="virtual-stick-axis virtual-stick-axis-x" />
+        <i className="virtual-stick-axis virtual-stick-axis-y" />
+        <i className="virtual-stick-direction virtual-stick-direction-up">↑</i>
+        <i className="virtual-stick-direction virtual-stick-direction-right">→</i>
+        <i className="virtual-stick-direction virtual-stick-direction-down">↓</i>
+        <i className="virtual-stick-direction virtual-stick-direction-left">←</i>
+        <span
+          className="virtual-stick-knob"
+          style={{ transform: `translate(calc(-50% + ${offset.x * 34}px), calc(-50% + ${offset.y * 34}px))` }}
+        />
+      </span>
+    </button>
+  );
+}
+
 export default function App() {
   const globeHost = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<Viewer | null>(null);
@@ -1261,6 +1355,15 @@ export default function App() {
   const droneStateRef = useRef<DroneState | null>(null);
   const cityTeleportRequestIdRef = useRef(0);
   const droneKeysRef = useRef<Set<string>>(new Set());
+  const droneJoystickRef = useRef({ leftX: 0, leftY: 0, rightX: 0, rightY: 0 });
+  const handleLeftJoystickChange = useCallback((x: number, y: number) => {
+    droneJoystickRef.current.leftX = x;
+    droneJoystickRef.current.leftY = y;
+  }, []);
+  const handleRightJoystickChange = useCallback((x: number, y: number) => {
+    droneJoystickRef.current.rightX = x;
+    droneJoystickRef.current.rightY = y;
+  }, []);
   const cameraModeRef = useRef<CameraMode>('ground');
   const orbitalMotionRef = useRef<OrbitalMotion | null>(null);
   const groundCameraDistanceRef = useRef(GROUND_CAMERA_DISTANCE_M);
@@ -3079,7 +3182,7 @@ export default function App() {
       onPointerDown = (event) => {
         if (event.button !== 0) return;
         if ((event.target as HTMLElement | null)?.closest(
-          '.top-controls-row, .toolbar, .main-menu-panel, .eclipse-panel, .zoom-controls, .optics-panel, .astronomical-telemetry-panel, .time-control-panel, .video-export-panel, .local-circumstances-panel, .location-placement-panel, .flight-hud, .compass-widget, .bottom-hints, .scene-status, .scene-notice, .brand-lockup'
+          '.top-controls-row, .toolbar, .main-menu-panel, .eclipse-panel, .zoom-controls, .virtual-joysticks, .optics-panel, .astronomical-telemetry-panel, .time-control-panel, .video-export-panel, .local-circumstances-panel, .location-placement-panel, .flight-hud, .compass-widget, .bottom-hints, .scene-status, .scene-notice, .brand-lockup'
         )) return;
 
         if (opticsModeRef.current && opticsTargetRef.current !== 'Free (None)') {
@@ -3636,9 +3739,14 @@ export default function App() {
             dronePointerRef.current.dy = 0;
           }
           const isDown = (code: string, fallback: string) => !timelapseCaptureActive && (keys.has(code) || keys.has(fallback));
-          forward = Number(isDown('KeyW', 'w')) - Number(isDown('KeyS', 's'));
-          right = Number(isDown('KeyD', 'd')) - Number(isDown('KeyA', 'a'));
-          const vertical = Number(isDown('KeyE', 'e')) - Number(isDown('KeyQ', 'q'));
+          const joystick = droneJoystickRef.current;
+          forward = clamp(Number(isDown('KeyW', 'w')) - Number(isDown('KeyS', 's')) - joystick.leftY, -1, 1);
+          right = clamp(Number(isDown('KeyD', 'd')) - Number(isDown('KeyA', 'a')) + joystick.leftX, -1, 1);
+          const vertical = clamp(Number(isDown('KeyE', 'e')) - Number(isDown('KeyQ', 'q')) - joystick.rightY, -1, 1);
+          // The right stick's horizontal axis yaws the aircraft; positive is right/clockwise.
+          if (Math.abs(joystick.rightX) > 0.001) {
+            state.heading = ((state.heading + joystick.rightX * DRONE_VIRTUAL_YAW_RATE_RAD_S * dt) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+          }
           const boost = isDown('ShiftLeft', 'shift') || isDown('ShiftRight', 'shift') ? 2 : 1;
 
           // Normalize only the horizontal pair, so W+D keeps a constant horizontal
@@ -6589,6 +6697,12 @@ export default function App() {
         <button type="button" onClick={() => zoomBy(1)} title={cameraMode === 'overhead' ? 'Zoom out to a wider Earth view' : 'Zoom out'}><Icon name="minus"/></button>
       </div>
 
+      {(cameraMode === 'ground' || cameraMode === 'fpv' || cameraMode === 'orbit') && (
+        <div className="virtual-joysticks" aria-label="Drone touch controls">
+          <VirtualJoystick side="left" label="MOVE" onChange={handleLeftJoystickChange} />
+          <VirtualJoystick side="right" label="YAW / ALTITUDE" onChange={handleRightJoystickChange} />
+        </div>
+      )}
       <div className="bottom-hints">
         {cameraMode === 'leo' || cameraMode === 'geo' ? (
           <>
