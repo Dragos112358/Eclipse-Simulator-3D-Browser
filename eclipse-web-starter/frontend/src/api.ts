@@ -41,6 +41,12 @@ export type EclipsePathResponse = FeatureCollection & {
     maximum_utc?: string;
     greatest_eclipse_latitude?: number;
     greatest_eclipse_longitude?: number;
+    /** Refined local surface maximum for annular/partial VIEW spawn. */
+    spawn_latitude?: number;
+    spawn_longitude?: number;
+    spawn_magnitude?: number;
+    spawn_tt_jd?: number;
+    spawn_ut_jd?: number;
     points?: number;
     source_function?: string;
     band_width_km_min?: number;
@@ -78,7 +84,15 @@ export const calculateLocal = (payload: EclipsePayload) => postJson<EclipseResul
 // ECLIPSE_PATH_MAP_V1
 export type EclipsePathRequest =
   | Pick<EclipsePayload, 'date' | 'hour' | 'minute' | 'second'>
-  | { jd_tt: number; ref_year: number; ref_month: number };
+  | {
+      jd_tt: number;
+      ref_year: number;
+      ref_month: number;
+      spawn_mode?: 'annular' | 'partial';
+      seed_latitude?: number;
+      seed_longitude?: number;
+      seed_offset_minutes?: number;
+    };
 
 export const calculatePath = (payload: EclipsePathRequest) =>
   postJson<EclipsePathResponse>('/api/v1/eclipse/path', payload);

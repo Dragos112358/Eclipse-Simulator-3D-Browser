@@ -47,6 +47,7 @@ import { StarFieldOverlay, STAR_FIELD_SHELL_RADIUS_M, parseStarCatalogCsv, parse
 import { ConstellationArtOverlay } from './constellation-art';
 import './eclipse-path-map.css';
 import { EclipseCatalog } from './components/eclipse-catalog/EclipseCatalog';
+import { fetchEclipseCities } from './components/eclipse-catalog/catalog-api';
 import { LocationPlacement } from './components/location-placement/LocationPlacement';
 import { BookmarkManager, type BookmarkCurrentData, type SimulatorBookmark } from './components/bookmarks/BookmarkManager';
 import { HelpSearch, type HelpNavigation } from './components/help-search/HelpSearch';
@@ -5011,12 +5012,17 @@ export default function App() {
     // offset_minutes is the solver's signed local-maximum offset from the
     // event centre in TT. Adding it to absolute JD_UT preserves day rollover;
     // unlike max_utc_hour subtraction, it never wraps away the date.
+    const absoluteCityMaximumJdUt = city.maximum_ut_jd != null && Number.isFinite(city.maximum_ut_jd)
+      ? city.maximum_ut_jd
+      : Number.NaN;
     const localOffsetMinutes = Number(city.offset_minutes);
     const targetJdUt = Number.isFinite(exactJdUtOverride)
       ? Number(exactJdUtOverride)
-      : Number.isFinite(localOffsetMinutes)
-        ? eventJdUt + localOffsetMinutes / 1440
-        : eventJdUt + deltaHours / 24;
+      : Number.isFinite(absoluteCityMaximumJdUt)
+        ? absoluteCityMaximumJdUt
+        : Number.isFinite(localOffsetMinutes)
+          ? eventJdUt + localOffsetMinutes / 1440
+          : eventJdUt + deltaHours / 24;
     const targetCalendar = julianDayToCalendarParts(targetJdUt);
     const utcHour = targetCalendar.hour;
     const utcMinute = targetCalendar.minute;
@@ -5186,21 +5192,134 @@ export default function App() {
   // Solar VIEW resolves the ground point and instant from the same DE441
   // shadow-axis calculation that produces the displayed central band.
   // Lunar VIEW retains the catalogue sub-lunar point.
+  // CATALOG_SOLAR_ANNULAR_PARTIAL_LOCAL_MAXIMUM_SPAWN_V1
+  // Total eclipses keep the established DE441 central-path VIEW behaviour.
+  // Annular VIEW prefers a real city/local point inside the antumbra
+  // (central && !total). Partial-only eclipses have no central axis on Earth,
+  // so VIEW must use the strongest verified local penumbral observation.
+  // SOLAR_ECLIPSE_CONTINUOUS_SURFACE_MAXIMUM_V3
+  // Annular uses the DE441 antumbra intersection as its seed and refines the
+  // actual local central-annular maximum/time. This bypasses hour-only city data.
+  // Partial uses the strongest city result only as a seed, then optimizes over
+  // continuous WGS84 latitude/longitude/time; the result can lie over the ocean.
   const handleCatalogView = useCallback(async (event: EclipseCatalogEvent) => {
+    const solarType = String(event.eclipse_type ?? '').trim().toLowerCase();
+    const hasSolarJd = event.kind === 'solar' && Number.isFinite(event.jd_tt);
+
+    if (hasSolarJd && solarType === 'annular') {
+      setMapNotice(`Resolving the DE441 antumbra and its local annular maximum for ${event.name}…`);
+      try {
+        const path = await calculatePath({
+          jd_tt: Number(event.jd_tt), ref_year: event.year, ref_month: event.month,
+          spawn_mode: 'annular',
+        });
+        const props = path.properties;
+        const latitude = Number(props?.spawn_latitude);
+        const longitude = Number(props?.spawn_longitude);
+        const targetUtJd = Number(props?.spawn_ut_jd);
+        const magnitude = Number(props?.spawn_magnitude);
+        if (
+          String(props?.eclipse_type ?? '').toLowerCase() === 'annular' &&
+          Number.isFinite(latitude) && latitude >= -90 && latitude <= 90 &&
+          Number.isFinite(longitude) && Number.isFinite(targetUtJd) && magnitude > 0
+        ) {
+          const syntheticCity: EclipseCityRow = {
+            rank: 1, city: 'DE441 refined antumbra maximum', country: 'WGS84 surface solution',
+            latitude, longitude, altitude_m: 0, magnitude, offset_minutes: 0,
+            max_utc_hour: ((targetUtJd + 0.5 - Math.floor(targetUtJd + 0.5)) * 24),
+            flags: 1, central: true, total: false,
+          };
+          handleCityTeleport(event, syntheticCity, targetUtJd);
+          setMapNotice(`Viewing the refined annular maximum · ${latitude.toFixed(4)}°, ${longitude.toFixed(4)}° · local magnitude ${(magnitude * 100).toFixed(2)}%.`);
+          return;
+        }
+        console.warn('[Eclipse VIEW] DE441 did not produce a valid central-annular spawn result; trying the verified city fallback.', props);
+      } catch (error) {
+        console.warn('[Eclipse VIEW] Annular surface refinement failed; trying the verified city fallback.', error);
+      }
+      try {
+        const visibility = await fetchEclipseCities(event.id, '', 0, 10000);
+        const candidates = visibility.cities.filter((row) => row.central && !row.total && Number.isFinite(row.maximum_ut_jd));
+        candidates.sort((a, b) => b.magnitude - a.magnitude);
+        const best = candidates[0];
+        if (best) {
+          handleCityTeleport(event, best, Number(best.maximum_ut_jd));
+          setMapNotice(`Viewing annularity from ${best.city}, ${best.country} · local magnitude ${(best.magnitude * 100).toFixed(2)}%.`);
+          return;
+        }
+      } catch (error) {
+        console.warn('[Eclipse VIEW] Annular city fallback unavailable:', error);
+      }
+    }
+
+    if (hasSolarJd && solarType === 'partial') {
+      setMapNotice(`Finding the continuous WGS84 maximum of the penumbral eclipse ${event.name}…`);
+      let bestCity: EclipseCityRow | undefined;
+      try {
+        const visibility = await fetchEclipseCities(event.id, '', 0, 10000);
+        const candidates = visibility.cities.filter((row) =>
+          !row.central && Number.isFinite(row.latitude) && Number.isFinite(row.longitude) &&
+          Number.isFinite(row.offset_minutes) && Number.isFinite(row.magnitude) && row.magnitude > 0.001,
+        );
+        candidates.sort((a, b) => b.magnitude - a.magnitude);
+        bestCity = candidates[0];
+      } catch (error) {
+        console.warn('[Eclipse VIEW] Partial city seeds unavailable; using geometric seed.', error);
+      }
+      try {
+        const path = await calculatePath({
+          jd_tt: Number(event.jd_tt), ref_year: event.year, ref_month: event.month,
+          spawn_mode: 'partial',
+          ...(bestCity ? {
+            seed_latitude: bestCity.latitude,
+            seed_longitude: bestCity.longitude,
+            seed_offset_minutes: bestCity.offset_minutes,
+          } : {}),
+        });
+        const props = path.properties;
+        const latitude = Number(props?.spawn_latitude);
+        const longitude = Number(props?.spawn_longitude);
+        const targetUtJd = Number(props?.spawn_ut_jd);
+        const magnitude = Number(props?.spawn_magnitude);
+        if (
+          String(props?.eclipse_type ?? '').toLowerCase() === 'partial' &&
+          Number.isFinite(latitude) && latitude >= -90 && latitude <= 90 &&
+          Number.isFinite(longitude) && Number.isFinite(targetUtJd) && magnitude > 0
+        ) {
+          const syntheticCity: EclipseCityRow = {
+            rank: 1, city: 'DE441 continuous partial maximum', country: 'WGS84 surface solution',
+            latitude, longitude, altitude_m: 0, magnitude, offset_minutes: 0,
+            max_utc_hour: ((targetUtJd + 0.5 - Math.floor(targetUtJd + 0.5)) * 24),
+            flags: 0, central: false, total: false,
+          };
+          handleCityTeleport(event, syntheticCity, targetUtJd);
+          setMapNotice(`Viewing the refined partial-eclipse maximum · ${latitude.toFixed(4)}°, ${longitude.toFixed(4)}° · local magnitude ${(magnitude * 100).toFixed(2)}%.`);
+          return;
+        }
+        console.warn('[Eclipse VIEW] Continuous partial maximum was not returned; falling back to the best verified location.', props);
+      } catch (error) {
+        console.warn('[Eclipse VIEW] Continuous partial refinement failed; falling back to the best verified location.', error);
+      }
+      if (bestCity) {
+        const exactUt = Number(bestCity.maximum_ut_jd);
+        if (Number.isFinite(exactUt)) {
+          handleCityTeleport(event, bestCity, exactUt);
+          setMapNotice(`Viewing the best verified partial location ${bestCity.city}, ${bestCity.country}.`);
+          return;
+        }
+      }
+    }
+
+    // Preserve the established total-eclipse and lunar VIEW path.
     let latitude = Number(event.latitude);
     let longitude = Number(event.longitude);
     let targetJdUt = Number.isFinite(event.jd_ut)
       ? Number(event.jd_ut)
       : calendarDateToJulianDay(event.year, event.month, event.day, event.hour_decimal_utc);
-
-    if (event.kind === 'solar' && Number.isFinite(event.jd_tt)) {
-      setMapNotice(`Resolving the exact DE441 greatest-eclipse point for ${event.name}…`);
+    if (hasSolarJd && solarType === 'total') {
+      setMapNotice(`Resolving the exact DE441 total-eclipse point for ${event.name}…`);
       try {
-        const exactPath = await calculatePath({
-          jd_tt: Number(event.jd_tt),
-          ref_year: event.year,
-          ref_month: event.month,
-        });
+        const exactPath = await calculatePath({ jd_tt: Number(event.jd_tt), ref_year: event.year, ref_month: event.month });
         const properties = exactPath.properties;
         const exactLatitude = Number(properties?.greatest_eclipse_latitude);
         const exactLongitude = Number(properties?.greatest_eclipse_longitude);
@@ -5209,41 +5328,25 @@ export default function App() {
           Number.isFinite(exactLatitude) && exactLatitude >= -90 && exactLatitude <= 90 &&
           Number.isFinite(exactLongitude) && Number.isFinite(exactUtJd)
         ) {
-          latitude = exactLatitude;
-          longitude = exactLongitude;
-          targetJdUt = exactUtJd;
-        } else {
-          setMapNotice(
-            `DE441 did not return an Earth-intersecting central shadow axis for ${event.name}; using the catalogue reference point.`,
-          );
+          latitude = exactLatitude; longitude = exactLongitude; targetJdUt = exactUtJd;
         }
       } catch (pathError) {
-        setMapNotice(
-          `Could not refine ${event.name} against the DE441 ground path: ${errorMessage(pathError)}. Using the catalogue reference point.`,
-        );
+        console.warn('[Eclipse VIEW] Total-path refinement failed; using catalogue point.', pathError);
       }
     }
-
     if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90 || !Number.isFinite(longitude)) {
-      setMapNotice(`Cannot view ${event.name}: the global maximum coordinates are invalid.`);
+      setMapNotice(`Cannot view ${event.name}: the catalogue maximum coordinates are invalid.`);
       return;
     }
-
-    const isTotalLunar = event.kind === 'lunar' && (event.type_number ?? 0) >= 4;
-    const isTotalSolar = event.kind === 'solar' && event.eclipse_type === 'total';
+    const totalLunar = event.kind === 'lunar' && (event.type_number ?? 0) >= 4;
+    const totalSolar = event.kind === 'solar' && solarType === 'total';
     const syntheticCity: EclipseCityRow = {
-      rank: 1,
-      city: event.kind === 'solar' ? 'DE441 greatest eclipse' : 'Sub-lunar point',
-      country: 'Global maximum',
-      latitude,
-      longitude: wrapLongitude(longitude),
-      altitude_m: 0,
-      magnitude: event.magnitude,
-      offset_minutes: 0,
-      max_utc_hour: event.hour_decimal_utc,
-      flags: (isTotalLunar || isTotalSolar) ? 2 : 1,
-      central: true,
-      total: isTotalLunar || isTotalSolar,
+      rank: 1, city: event.kind === 'solar' ? 'DE441 greatest eclipse' : 'Sub-lunar point',
+      country: 'Global maximum', latitude, longitude: wrapLongitude(longitude), altitude_m: 0,
+      magnitude: event.magnitude, offset_minutes: 0, max_utc_hour: event.hour_decimal_utc,
+      flags: (totalLunar || totalSolar) ? 2 : 1,
+      central: event.kind === 'lunar' ? totalLunar : solarType !== 'partial',
+      total: totalLunar || totalSolar,
     };
     handleCityTeleport(event, syntheticCity, targetJdUt);
   }, [handleCityTeleport]);

@@ -129,7 +129,7 @@ def calendar_to_jd(year: int, month: int, day: int, hour: float) -> float:
     return math.floor(365.25 * (y + 4716)) + math.floor(30.6001 * (m + 1)) + day + correction - 1524.5 + hour / 24.0
 
 
-def julian_to_calendar(jd: float, reference_year: int) -> tuple[int, int, int, float]:
+def julian_to_calendar(jd: float, reference_year: int | None = None) -> tuple[int, int, int, float]:  # JULIAN_TO_CALENDAR_OPTIONAL_REFERENCE_YEAR_V1
     """Meeus JD conversion with the 40,000-year negative-JD shift in the source."""
     needs_shift = (jd + 0.5) < 0.0
     working_jd = jd + 14610000.0 if needs_shift else jd
@@ -138,7 +138,8 @@ def julian_to_calendar(jd: float, reference_year: int) -> tuple[int, int, int, f
     z = int(zf)
     a = z
     # Use the same year-based calendar split as Server.py / engine.py.
-    if not needs_shift and reference_year > 1582:
+    # If omitted, infer the calendar from the JD cutover; explicit callers retain their reference-year rule.
+    if not needs_shift and (reference_year > 1582 if reference_year is not None else z >= 2_299_161):
         alpha = math.floor((z - 1867216.25) / 36524.25)
         a = z + 1 + alpha - math.floor(alpha / 4.0)
     b = a + 1524

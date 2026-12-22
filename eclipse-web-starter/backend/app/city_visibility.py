@@ -11,6 +11,78 @@ class CityVisibilityUnavailable(RuntimeError):
     """Raised when the original city-visibility dataset or solver is unavailable."""
 
 
+# ANCIENT_LOCAL_MAXIMUM_ABSOLUTE_UT_JD_V2
+# Convert absolute Julian Days using the catalogue's proleptic Julian calendar
+# before 1582-10-15 and Gregorian calendar afterwards. Negative JDs use the
+# same exact +14,610,000-day / -40,000-year normalization as catalog.py.
+def _jd_calendar_parts(jd: float) -> tuple[int, int, int, float]:
+    needs_shift = jd + 0.5 < 0.0
+    working_jd = jd + 14_610_000.0 if needs_shift else jd
+    z = math.floor(working_jd + 0.5)
+    fraction = (working_jd + 0.5) - z
+    a = z
+    if not needs_shift and z >= 2_299_161:
+        alpha = math.floor((z - 1_867_216.25) / 36_524.25)
+        a = z + 1 + alpha - math.floor(alpha / 4.0)
+    b = a + 1524
+    c = math.floor((b - 122.1) / 365.25)
+    d = math.floor(365.25 * c)
+    e = math.floor((b - d) / 30.6001)
+    day = b - d - math.floor(30.6001 * e)
+    month = e - 1 if e < 14 else e - 13
+    year = c - 4716 if month > 2 else c - 4715
+    if needs_shift:
+        year -= 40_000
+    return int(year), int(month), int(day), float(fraction)
+
+
+def _tt_jd_to_ut_jd(module: Any, tt_jd: float) -> float:
+    """Convert a precise local maximum from TT to absolute UT JD.
+
+    Delta-T is evaluated against the actual epoch being converted, not the
+    catalogue event's possibly different calendar month/day. Iterate because
+    Delta-T's input calendar date is the resulting UT date. This is especially
+    important for very ancient dates where Delta-T spans multiple civil days.
+    """
+    value = float(tt_jd)
+    if not math.isfinite(value):
+        raise ValueError("Local maximum TT Julian Day must be finite.")
+    uses_custom = getattr(module, "uses_custom_deltat", None)
+    delta_t = getattr(module, "delta_t_seconds", None)
+    if not callable(uses_custom) or not callable(delta_t):
+        raise RuntimeError("The original Server.py Delta-T functions are unavailable.")
+
+    year, _month, _day, _fraction = _jd_calendar_parts(value)
+    if not uses_custom(year):
+        timescale = getattr(module, "ts", None)
+        if timescale is None:
+            raise RuntimeError("Skyfield timescale is unavailable for modern UT conversion.")
+        instant = timescale.tt_jd(value)
+        return float(instant.ut1)
+
+    # Fixed-point iteration: TT = UT + Delta-T(UT). The model is smooth, so
+    # convergence is rapid even when Delta-T is several days at ancient epochs.
+    ut_guess = value
+    for _ in range(12):
+        year, month, _day, _fraction = _jd_calendar_parts(ut_guess)
+        delta_seconds = float(delta_t(year, month))
+        if not math.isfinite(delta_seconds):
+            raise ValueError("Delta-T returned a non-finite value.")
+        next_ut = value - delta_seconds / 86_400.0
+        if abs(next_ut - ut_guess) <= 1e-12:
+            return next_ut
+        ut_guess = next_ut
+    # 12 iterations is substantially more than needed for the smooth Delta-T
+    # polynomials; fail loudly rather than silently selecting the wrong UTC day.
+    year_a, month_a, _day_a, _frac_a = _jd_calendar_parts(ut_guess)
+    year_b, month_b, _day_b, _frac_b = _jd_calendar_parts(
+        value - float(delta_t(year_a, month_a)) / 86_400.0
+    )
+    if (year_a, month_a) != (year_b, month_b):
+        raise RuntimeError("TT-to-UT Delta-T conversion did not converge across a calendar boundary.")
+    return value - float(delta_t(year_a, month_a)) / 86_400.0
+
+
 class CityVisibilityService:
     """HTTP adapter around the original Server.py city solvers.
 
@@ -119,11 +191,31 @@ class CityVisibilityService:
                         continue
                     source = database[city_index]
                     magnitude = float(hit.get("mag", 0.0))
-                    utc_hour = float(hit.get("utc_hour", 0.0)) % 24.0
+                    solver_utc_hour = float(hit.get("utc_hour", 0.0)) % 24.0
                     offset_minutes = float(hit.get("offset_min", 0.0))
                     flags = int(hit.get("flags", 0))
-                    if not all(math.isfinite(value) for value in (magnitude, utc_hour, offset_minutes)):
+                    if not all(math.isfinite(value) for value in (magnitude, solver_utc_hour, offset_minutes)):
                         continue
+
+                    # The city solver's offset is measured from the event centre
+                    # on the TT axis. Preserve that as an absolute local maximum
+                    # TT JD, then convert it to a full UT JD here. Do not combine
+                    # an hour-only UTC value with the event's independently
+                    # converted date in the browser: at ancient epochs that can
+                    # select the neighbouring day.
+                    local_maximum_tt_jd = float(jd_tt) + offset_minutes / 1440.0
+                    if (
+                        callable(getattr(self._module, "uses_custom_deltat", None)) and
+                        callable(getattr(self._module, "delta_t_seconds", None))
+                    ):
+                        local_maximum_ut_jd = _tt_jd_to_ut_jd(self._module, local_maximum_tt_jd)
+                        shifted_ut = local_maximum_ut_jd + 0.5
+                        local_utc_hour = (shifted_ut - math.floor(shifted_ut)) * 24.0
+                    else:
+                        # Minimal test doubles may only expose the city solver.
+                        # The pinned production Server.py always exposes Delta-T.
+                        local_maximum_ut_jd = None
+                        local_utc_hour = solver_utc_hour
                     rows.append({
                         "rank": len(rows) + 1,
                         "city": str(source.get("name", "")),
@@ -133,7 +225,9 @@ class CityVisibilityService:
                         "altitude_m": float(source.get("alt", 0.0)),
                         "magnitude": magnitude,
                         "offset_minutes": offset_minutes,
-                        "max_utc_hour": utc_hour,
+                        "maximum_tt_jd": local_maximum_tt_jd,
+                        "maximum_ut_jd": local_maximum_ut_jd,
+                        "max_utc_hour": local_utc_hour,
                         "flags": flags,
                         "central": flags >= 1,
                         "total": flags == 2,

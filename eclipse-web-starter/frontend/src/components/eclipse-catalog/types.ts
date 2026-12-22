@@ -74,6 +74,10 @@ export type EclipseCityRow = {
   altitude_m: number;
   magnitude: number;
   offset_minutes: number;
+  /** Absolute TT Julian Day of this location's refined local eclipse maximum. */
+  maximum_tt_jd?: number | null;
+  /** Absolute UT Julian Day of this location's refined local eclipse maximum. */
+  maximum_ut_jd?: number | null;
   max_utc_hour: number;
   flags: number;
   central: boolean;

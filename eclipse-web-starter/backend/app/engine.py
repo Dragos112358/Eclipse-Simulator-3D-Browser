@@ -274,6 +274,213 @@ class EclipseEngine:
                 "source": "Server/Server.py (original function definitions, isolated from UDP bootstrap)",
             }
 
+    # SOLAR_ECLIPSE_CONTINUOUS_SURFACE_MAXIMUM_V3
+    def _refine_solar_spawn(
+        self,
+        module: ModuleType,
+        centre_tt_jd: float,
+        reference_year: int,
+        reference_month: int,
+        mode: str,
+        seed_latitude: float | None = None,
+        seed_longitude: float | None = None,
+        seed_offset_minutes: float = 0.0,
+    ) -> dict[str, float] | None:
+        """Continuously refine the local maximum on the WGS84 surface.
+
+        The pattern search works in local east/north kilometres plus TT seconds.
+        It evaluates the same topocentric magnitude definition as Server.py and
+        is constrained to central annularity for annular events and non-central
+        penumbral overlap for partial-only events.
+        """
+        import math
+        from skyfield.api import wgs84 as skyfield_wgs84
+        from skyfield.framelib import itrs as skyfield_itrs
+
+        mode = str(mode).lower()
+        if mode not in {"annular", "partial"}:
+            return None
+
+        earth_a_km, earth_c_km = 6378.137, 6356.752314
+        radius_earth_km = 6371.0
+        center = float(centre_tt_jd)
+        seed_time = center + float(seed_offset_minutes) / 1440.0
+
+        def project_shadow_axis() -> tuple[float, float] | None:
+            instant = module.ts.tt_jd(center)
+            sun_position = module.earth.at(instant).observe(module.sun).apparent().frame_xyz(skyfield_itrs).km
+            moon_position = module.earth.at(instant).observe(module.moon).apparent().frame_xyz(skyfield_itrs).km
+            direction = moon_position - sun_position
+            norm = float(math.sqrt(float(direction[0] ** 2 + direction[1] ** 2 + direction[2] ** 2)))
+            if not math.isfinite(norm) or norm <= 0.0:
+                return None
+            direction = direction / norm
+            projection_distance = -float(moon_position[0] * direction[0] + moon_position[1] * direction[1] + moon_position[2] * direction[2])
+            if projection_distance <= 0.0:
+                return None
+            closest = moon_position + projection_distance * direction
+
+            if mode == "annular":
+                ox, oy, oz = (float(value) for value in moon_position)
+                dx, dy, dz = (float(value) for value in direction)
+                qa = (dx * dx + dy * dy) / (earth_a_km * earth_a_km) + dz * dz / (earth_c_km * earth_c_km)
+                qb = 2.0 * ((ox * dx + oy * dy) / (earth_a_km * earth_a_km) + oz * dz / (earth_c_km * earth_c_km))
+                qc = (ox * ox + oy * oy) / (earth_a_km * earth_a_km) + oz * oz / (earth_c_km * earth_c_km) - 1.0
+                discriminant = qb * qb - 4.0 * qa * qc
+                if discriminant < 0.0 or qa <= 0.0:
+                    return None
+                root = math.sqrt(discriminant)
+                positive = [value for value in ((-qb - root) / (2.0 * qa), (-qb + root) / (2.0 * qa)) if value > 0.0]
+                if not positive:
+                    return None
+                point = moon_position + min(positive) * direction
+            else:
+                # For a partial-only eclipse the umbra/antumbra axis misses Earth.
+                # Project the closest point of that ray radially to the WGS84 surface.
+                scale = math.sqrt(
+                    (float(closest[0]) / earth_a_km) ** 2
+                    + (float(closest[1]) / earth_a_km) ** 2
+                    + (float(closest[2]) / earth_c_km) ** 2
+                )
+                if not math.isfinite(scale) or scale <= 0.0:
+                    return None
+                point = closest / scale
+
+            x, y, z = (float(value) for value in point)
+            horizontal = math.hypot(x, y)
+            latitude = math.degrees(math.atan2(z * earth_a_km * earth_a_km, horizontal * earth_c_km * earth_c_km))
+            longitude = math.degrees(math.atan2(y, x))
+            if not (math.isfinite(latitude) and math.isfinite(longitude)):
+                return None
+            return latitude, longitude
+
+        if seed_latitude is None or seed_longitude is None:
+            projected = project_shadow_axis()
+            if projected is None:
+                return None
+            seed_latitude, seed_longitude = projected
+            seed_time = center
+
+        latitude = max(-89.999, min(89.999, float(seed_latitude)))
+        longitude = ((float(seed_longitude) + 180.0) % 360.0) - 180.0
+        time_jd = max(center - 4.0 / 24.0, min(center + 4.0 / 24.0, seed_time))
+        cache: dict[tuple[int, int, int], float] = {}
+
+        def score(lat: float, lon: float, jd: float) -> float:
+            lat = max(-89.999, min(89.999, float(lat)))
+            lon = ((float(lon) + 180.0) % 360.0) - 180.0
+            jd = max(center - 4.0 / 24.0, min(center + 4.0 / 24.0, float(jd)))
+            key = (round(lat * 1e7), round(lon * 1e7), round(jd * 86400.0 * 1000.0))
+            if key in cache:
+                return cache[key]
+            instant = module.ts.tt_jd(jd)
+            observer = module.earth + skyfield_wgs84.latlon(latitude_degrees=lat, longitude_degrees=lon, elevation_m=0.0)
+            sun = observer.at(instant).observe(module.sun)
+            moon = observer.at(instant).observe(module.moon)
+            separation = float(sun.separation_from(moon).degrees)
+            sun_radius = float(module.get_radius_degrees(module.sun, observer, instant))
+            moon_radius = float(module.get_radius_degrees(module.moon, observer, instant, "visual"))
+            if not all(math.isfinite(value) for value in (separation, sun_radius, moon_radius)) or sun_radius <= 0.0:
+                result = -1.0
+            else:
+                apparent_sun = sun.apparent()
+                altitude = float(apparent_sun.altaz(pressure_mbar=0.0, temperature_C=10.0)[0].degrees)
+                magnitude = (moon_radius + sun_radius - separation) / (2.0 * sun_radius)
+                central = separation <= abs(moon_radius - sun_radius) + 1e-7
+                if altitude < -0.83 or magnitude <= 0.001:
+                    result = -1.0
+                elif mode == "annular" and not (central and moon_radius < sun_radius):
+                    result = -1.0
+                elif mode == "partial" and central:
+                    result = -1.0
+                else:
+                    result = float(magnitude)
+            cache[key] = result
+            return result
+
+        def offset_geodesic(lat: float, lon: float, east_km: float, north_km: float) -> tuple[float, float]:
+            distance = math.hypot(east_km, north_km)
+            if distance <= 0.0:
+                return lat, lon
+            bearing = math.atan2(east_km, north_km)
+            angular = distance / radius_earth_km
+            phi1 = math.radians(lat)
+            lam1 = math.radians(lon)
+            sin_phi2 = math.sin(phi1) * math.cos(angular) + math.cos(phi1) * math.sin(angular) * math.cos(bearing)
+            phi2 = math.asin(max(-1.0, min(1.0, sin_phi2)))
+            lam2 = lam1 + math.atan2(
+                math.sin(bearing) * math.sin(angular) * math.cos(phi1),
+                math.cos(angular) - math.sin(phi1) * math.sin(phi2),
+            )
+            return max(-89.999, min(89.999, math.degrees(phi2))), ((math.degrees(lam2) + 180.0) % 360.0) - 180.0
+
+        best_score = score(latitude, longitude, time_jd)
+        if best_score <= 0.0:
+            return None
+        spatial_step_km = 250.0
+        temporal_step_seconds = 120.0
+        for _iteration in range(100):
+            candidates: list[tuple[float, float, float, float]] = []
+            for east, north in ((spatial_step_km, 0.0), (-spatial_step_km, 0.0), (0.0, spatial_step_km), (0.0, -spatial_step_km)):
+                next_lat, next_lon = offset_geodesic(latitude, longitude, east, north)
+                candidates.append((score(next_lat, next_lon, time_jd), next_lat, next_lon, time_jd))
+            dt_days = temporal_step_seconds / 86400.0
+            candidates.append((score(latitude, longitude, time_jd + dt_days), latitude, longitude, min(center + 4.0 / 24.0, time_jd + dt_days)))
+            candidates.append((score(latitude, longitude, time_jd - dt_days), latitude, longitude, max(center - 4.0 / 24.0, time_jd - dt_days)))
+            candidate = max(candidates, key=lambda item: item[0])
+            if candidate[0] > best_score + 1e-12:
+                best_score, latitude, longitude, time_jd = candidate
+            else:
+                spatial_step_km *= 0.5
+                temporal_step_seconds *= 0.5
+            if spatial_step_km < 0.05 and temporal_step_seconds < 0.02:
+                break
+
+        if best_score <= 0.0:
+            return None
+        maximum_time = module.ts.tt_jd(float(time_jd))
+        if module.uses_custom_deltat(reference_year):
+            # TT = UT + Delta-T. At 13,000 BC Delta-T spans several days,
+            # so recompute the calendar month from the resulting UT JD.
+            def jd_calendar_parts(jd_value: float) -> tuple[int, int, int]:
+                needs_shift = jd_value + 0.5 < 0.0
+                working_jd = jd_value + 14_610_000.0 if needs_shift else jd_value
+                z = math.floor(working_jd + 0.5)
+                a = z
+                if not needs_shift and z >= 2_299_161:
+                    alpha = math.floor((z - 1_867_216.25) / 36_524.25)
+                    a = z + 1 + alpha - math.floor(alpha / 4.0)
+                b = a + 1524
+                c = math.floor((b - 122.1) / 365.25)
+                d = math.floor(365.25 * c)
+                e = math.floor((b - d) / 30.6001)
+                day_value = b - d - math.floor(30.6001 * e)
+                month_value = e - 1 if e < 14 else e - 13
+                year_value = c - 4716 if month_value > 2 else c - 4715
+                if needs_shift:
+                    year_value -= 40_000
+                return int(year_value), int(month_value), int(day_value)
+
+            ut_guess = float(time_jd)
+            for _ in range(12):
+                year_at_ut, month_at_ut, _day_at_ut = jd_calendar_parts(ut_guess)
+                delta_seconds = float(module.delta_t_seconds(year_at_ut, month_at_ut))
+                next_ut = float(time_jd) - delta_seconds / 86_400.0
+                if abs(next_ut - ut_guess) <= 1e-12:
+                    ut_guess = next_ut
+                    break
+                ut_guess = next_ut
+            maximum_ut_jd = float(ut_guess)
+        else:
+            maximum_ut_jd = float(maximum_time.ut1)
+        return {
+            "spawn_latitude": float(latitude),
+            "spawn_longitude": float(longitude),
+            "spawn_magnitude": float(best_score),
+            "spawn_tt_jd": float(time_jd),
+            "spawn_ut_jd": float(maximum_ut_jd),
+        }
+
     def calculate_path(
         self,
         *,
@@ -286,6 +493,10 @@ class EclipseEngine:
         jd_tt: float | None = None,
         ref_year: int | None = None,
         ref_month: int | None = None,
+        spawn_mode: str | None = None,
+        seed_latitude: float | None = None,
+        seed_longitude: float | None = None,
+        seed_offset_minutes: float = 0.0,
     ) -> dict[str, Any]:
         # CATALOG_DE441_MAXIMUM_POINT_V1
         # The catalogue JD(TT) is the authoritative seed for ancient eclipses.
@@ -312,8 +523,20 @@ class EclipseEngine:
                 t = m.build_tt_time(year, month, day, hour, minute, second)
             m.global_best_jd = None
 
-            # Search the complete UTC date for the geometric maximum.
-            curr, end = t.tt - 0.5, t.tt + 0.5
+            # SOLAR_ECLIPSE_13000BC_ANNULAR_WIDE_DE441_SEARCH_V4
+            # The -13000 April catalogue seed can differ from the DE441
+            # conjunction by more than 12 hours. Widen only this event's search;
+            # every other eclipse keeps the original +/- 12-hour window.
+            catalogue_seed_jd = float(t.tt)
+            search_half_window_days = 0.5
+            if (
+                spawn_mode == "annular"
+                and reference_year == -13000
+                and reference_month == 4
+            ):
+                search_half_window_days = 2.0
+            curr = catalogue_seed_jd - search_half_window_days
+            end = catalogue_seed_jd + search_half_window_days
             best_jd, min_sep = curr, float("inf")
             while curr <= end:
                 trial = m.ts.tt_jd(curr)
@@ -381,11 +604,20 @@ class EclipseEngine:
 
             points = m.calculate_path_for_udp(t_start, t_end)
             if len(points) < 3:
-                return {
-                    "type": "FeatureCollection", "features": [],
-                    "properties": {"message": "The eclipse has no central path on the Earth.",
-                                   "eclipse_type": "partial", "maximum_tt_jd": float(best_jd)},
+                partial_spawn = None
+                if spawn_mode in {"annular", "partial"}:
+                    partial_spawn = self._refine_solar_spawn(
+                        m, float(best_jd), reference_year, reference_month, str(spawn_mode),
+                        seed_latitude, seed_longitude, seed_offset_minutes,
+                    )
+                properties: dict[str, Any] = {
+                    "message": "The eclipse has no central path on the Earth.",
+                    "eclipse_type": "partial", "maximum_tt_jd": float(best_jd),
                 }
+                if partial_spawn:
+                    properties.update(partial_spawn)
+                    properties["eclipse_type"] = str(spawn_mode)
+                return {"type": "FeatureCollection", "features": [], "properties": properties}
 
             # ECLIPSE_PATH_CLASSIFICATION_SURFACE_GEOMETRY_V2
             # Classify the eclipse from the signed umbra/antumbra cone radius
@@ -448,11 +680,20 @@ class EclipseEngine:
                         surface_hit = closest_point / ellipsoid_scale
 
             if surface_hit is None:
-                return {
-                    "type": "FeatureCollection", "features": [],
-                    "properties": {"message": "The calculated shadow axis does not reach the Earth surface at greatest eclipse.",
-                                   "eclipse_type": "none", "maximum_tt_jd": float(best_jd)},
+                partial_spawn = None
+                if spawn_mode in {"annular", "partial"}:
+                    partial_spawn = self._refine_solar_spawn(
+                        m, float(best_jd), reference_year, reference_month, str(spawn_mode),
+                        seed_latitude, seed_longitude, seed_offset_minutes,
+                    )
+                properties: dict[str, Any] = {
+                    "message": "The calculated central shadow axis does not intersect the Earth surface at greatest eclipse.",
+                    "eclipse_type": "partial", "maximum_tt_jd": float(best_jd),
                 }
+                if partial_spawn:
+                    properties.update(partial_spawn)
+                    properties["eclipse_type"] = "partial" if spawn_mode == "partial" else "none"
+                return {"type": "FeatureCollection", "features": [], "properties": properties}
 
             # CATALOG_DE441_MAXIMUM_POINT_METADATA_V1
             # Convert the exact DE441 shadow-axis intersection from ITRS/ECEF
@@ -560,7 +801,7 @@ class EclipseEngine:
                 "type": "FeatureCollection", "features": features,
                 "properties": {
                     # CATALOG_DE441_MAXIMUM_POINT_RESULT_V1
-                    "eclipse_type": eclipse_type,
+                    "eclipse_type": "partial" if spawn_mode == "partial" else eclipse_type,
                     "maximum_tt_jd": float(best_jd),
                     "maximum_ut_jd": maximum_ut_jd,
                     "maximum_utc": maximum_utc,
@@ -570,6 +811,12 @@ class EclipseEngine:
                     "source_function": "calculate_path_for_udp",
                     "band_width_km_min": min(widths_km),
                     "band_width_km_max": max(widths_km),
+                    **((self._refine_solar_spawn(
+                        m, float(best_jd), reference_year, reference_month, str(spawn_mode),
+                        seed_latitude if seed_latitude is not None else greatest_eclipse_latitude,
+                        seed_longitude if seed_longitude is not None else greatest_eclipse_longitude,
+                        seed_offset_minutes,
+                    ) or {}) if spawn_mode in {"annular", "partial"} else {}),
                 },
             }
 

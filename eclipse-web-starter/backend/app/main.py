@@ -44,6 +44,11 @@ class PathRequest(BaseModel):
     jd_tt: float | None = None
     ref_year: int | None = Field(default=None, ge=-13200, le=17191)
     ref_month: int | None = Field(default=None, ge=1, le=12)
+    # SOLAR_ECLIPSE_CONTINUOUS_SURFACE_MAXIMUM_V3_PATHREQUEST
+    spawn_mode: str | None = Field(default=None, pattern="^(annular|partial)$")
+    seed_latitude: float | None = Field(default=None, ge=-90, le=90)
+    seed_longitude: float | None = Field(default=None, ge=-180, le=180)
+    seed_offset_minutes: float = Field(default=0.0, ge=-480, le=480)
     hour: int = Field(default=12, ge=0, le=23)
     minute: int = Field(default=0, ge=0, le=59)
     second: float = Field(default=0.0, ge=0, lt=60)
@@ -186,10 +191,15 @@ def calculate_path(payload: PathRequest):
         if payload.jd_tt is not None:
             if payload.ref_year is None or payload.ref_month is None:
                 raise ValueError("ref_year and ref_month are required with jd_tt.")
+            # SOLAR_ECLIPSE_CONTINUOUS_SURFACE_MAXIMUM_V3_ROUTE
             return engine.calculate_path(
                 jd_tt=payload.jd_tt,
                 ref_year=payload.ref_year,
                 ref_month=payload.ref_month,
+                spawn_mode=payload.spawn_mode,
+                seed_latitude=payload.seed_latitude,
+                seed_longitude=payload.seed_longitude,
+                seed_offset_minutes=payload.seed_offset_minutes,
             )
         if payload.date is None:
             raise ValueError("Supply date or jd_tt.")
