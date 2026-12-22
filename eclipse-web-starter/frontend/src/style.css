@@ -100,7 +100,6 @@ kbd { display: inline-grid; place-items: center; min-width: 17px; height: 18px; 
 .virtual-stick { position: absolute; bottom: 37px; display: grid; place-items: center; width: 140px; height: 140px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: #e8fbff; cursor: grab; pointer-events: auto; touch-action: none; user-select: none; -webkit-user-select: none; }
 .virtual-stick-left { left: 22px; }
 .virtual-stick-right { right: 68px; }
-.virtual-stick-caption { position: absolute; top: -19px; left: 50%; transform: translateX(-50%); color: rgba(226,247,253,.92); font: 700 8px var(--mono); letter-spacing: .13em; white-space: nowrap; text-shadow: 0 1px 5px #000; }
 .virtual-stick-base { position: relative; display: block; width: 100%; height: 100%; border: 2px solid rgba(119,232,242,.85); border-radius: 50%; background: radial-gradient(circle at 42% 34%, rgba(52,176,194,.72), rgba(17,77,98,.78) 58%, rgba(4,27,42,.88)); box-shadow: inset 0 0 0 7px rgba(122,225,235,.16), inset 0 0 25px rgba(81,231,242,.28), 0 7px 25px rgba(0,0,0,.38), 0 0 18px rgba(67,213,228,.16); }
 .virtual-stick-base::before { content: ''; position: absolute; inset: 16%; border: 1px solid rgba(220,250,255,.30); border-radius: 50%; }
 .virtual-stick-axis { position: absolute; left: 50%; top: 50%; display: block; background: rgba(224,248,255,.19); pointer-events: none; }
@@ -207,3 +206,30 @@ kbd { display: inline-grid; place-items: center; min-width: 17px; height: 18px; 
   .result-detail-grid { grid-template-columns: 1fr; }
   .eclipse-disc-card { max-width: 190px; }
 }
+
+/* VIRTUAL_JOYSTICKS_MINIMAL_OVERLAY_AND_COMPACT_HUD_V19
+   Keep the telemetry readable while clearing the left virtual stick below it. */
+.flight-hud {
+  top: 100px;
+  padding: 14px 15px 14px;
+}
+.hud-clock { margin-top: 13px; gap: 3px; }
+.hud-speed { margin-top: 9px; }
+.hud-divider { margin: 12px 0 10px; }
+.hud-section-title { margin: 9px 0 5px; }
+.hud-grid { gap: 10px 10px; }
+.hud-grid strong { margin-top: 4px; }
+.hud-eclipse-status { margin-top: 12px; padding-top: 9px; }
+
+@media (max-width: 760px) {
+  .flight-hud {
+    top: 88px;
+    max-height: calc(100dvh - 250px);
+    padding: 10px;
+  }
+  .hud-clock { margin-top: 10px; gap: 3px; }
+  .hud-section-title { margin: 7px 0 4px; }
+  .hud-grid { gap: 7px 6px; }
+  .hud-eclipse-status { margin-top: 9px; padding-top: 7px; }
+}
+

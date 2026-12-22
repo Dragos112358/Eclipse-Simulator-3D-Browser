@@ -311,6 +311,11 @@ const DRONE_MAX_REFERENCE_OFFSET_M = 12_000;
 const DRONE_ACCELERATION_MPS2 = 36;
 const DRONE_AIR_DRAG = 0.0032;
 const DRONE_MAX_SPEED_MPS = 300 / 3.6; // Exactly 300 km/h; Shift changes acceleration, not top speed.
+// PHOTOREALISTIC_3D_TILE_COLLISION_V20
+const DRONE_BUILDING_COLLISION_INTERVAL_MS = 80;
+const DRONE_BUILDING_COLLISION_LOOKAHEAD_SECONDS = 0.12;
+const DRONE_BUILDING_COLLISION_CLEARANCE_M = 2.2;
+const DRONE_BUILDING_COLLISION_SAMPLE_WIDTH_M = 4.0;
 const DRONE_VIRTUAL_YAW_RATE_RAD_S = CesiumMath.toRadians(110); // Full deflection turns the aircraft at 110°/s.
 const GROUND_CAMERA_DISTANCE_M = 16;
 const GROUND_CAMERA_HEIGHT_M = 7;
@@ -1253,12 +1258,12 @@ function EclipseDisc({ result }: { result: EclipseResult }) {
 // OVERHEAD_CLICK_TERRAIN_FIX_V1
 type VirtualJoystickProps = {
   side: 'left' | 'right';
-  label: string;
   onChange: (x: number, y: number) => void;
 };
 
 // VIRTUAL_DRONE_JOYSTICKS_V18: clean, icon-only direction markings; no keyboard-key legends.
-function VirtualJoystick({ side, label, onChange }: VirtualJoystickProps) {
+// VIRTUAL_JOYSTICKS_MINIMAL_OVERLAY_AND_COMPACT_HUD_V19
+function VirtualJoystick({ side, onChange }: VirtualJoystickProps) {
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const activePointerRef = useRef<number | null>(null);
 
@@ -1305,8 +1310,7 @@ function VirtualJoystick({ side, label, onChange }: VirtualJoystickProps) {
     <button
       type="button"
       className={`virtual-stick virtual-stick-${side}`}
-      aria-label={`${label} joystick`}
-      title={label}
+      aria-label={side === 'left' ? 'Flight movement joystick' : 'Yaw and altitude joystick'}
       onPointerDown={(event) => {
         if (event.pointerType === 'mouse' && event.button !== 0) return;
         event.preventDefault();
@@ -1326,7 +1330,6 @@ function VirtualJoystick({ side, label, onChange }: VirtualJoystickProps) {
       onLostPointerCapture={endPointer}
       onContextMenu={(event) => event.preventDefault()}
     >
-      <span className="virtual-stick-caption">{label}</span>
       <span className="virtual-stick-base" aria-hidden="true">
         <i className="virtual-stick-axis virtual-stick-axis-x" />
         <i className="virtual-stick-axis virtual-stick-axis-y" />
@@ -1343,6 +1346,7 @@ function VirtualJoystick({ side, label, onChange }: VirtualJoystickProps) {
   );
 }
 
+// CELESTIAL_LABELS_DEPTH_OCCLUDED_AND_PHOTOREAL_BUILDING_COLLISION_V20
 export default function App() {
   const globeHost = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<Viewer | null>(null);
@@ -2809,6 +2813,7 @@ export default function App() {
     let onDronePreUpdate: (() => void) | null = null;
     let onCelestialPreRender: (() => void) | null = null;
     let lastDroneFrameTimestamp: number | null = null;
+    let lastBuildingCollisionCheckAt = 0;
     let onSceneRenderError: ((scene: unknown, error: unknown) => void) | null = null;
 
     const activeViewer = () => !cancelled && viewer && !viewer.isDestroyed() ? viewer : null;
@@ -3821,7 +3826,7 @@ export default function App() {
           // change elevation slightly when their LOD is refined; that must never
           // feed back into the aircraft's world altitude while it is in flight.
           const previousReferenceOffset = droneAltitudeOffsetRef.current;
-          const nextReferenceOffset = clamp(
+          let nextReferenceOffset = clamp(
             previousReferenceOffset + state.velocityUp * dt,
             DRONE_MIN_REFERENCE_OFFSET_M,
             DRONE_MAX_REFERENCE_OFFSET_M,
@@ -3829,6 +3834,84 @@ export default function App() {
           if ((nextReferenceOffset <= DRONE_MIN_REFERENCE_OFFSET_M && state.velocityUp < 0) ||
               (nextReferenceOffset >= DRONE_MAX_REFERENCE_OFFSET_M && state.velocityUp > 0)) {
             state.velocityUp = 0;
+          }
+
+          // PHOTOREALISTIC_3D_TILE_COLLISION_V20
+          // Scene.sampleHeight samples the currently rendered globe/3D Tiles surface.
+          // Probe the drone's current footprint plus a short predicted path so it
+          // cannot pass through a building between animation frames at 300 km/h.
+          if (photorealisticTileset && !photorealisticTileset.isDestroyed() &&
+              current.scene.sampleHeightSupported &&
+              timestamp - lastBuildingCollisionCheckAt >= DRONE_BUILDING_COLLISION_INTERVAL_MS) {
+            lastBuildingCollisionCheckAt = timestamp;
+            const horizontalSpeed = Math.hypot(state.velocityEast, state.velocityNorth);
+            const predictedAltitude = droneReferenceElevationRef.current + nextReferenceOffset;
+            const latitudeRadForCollision = CesiumMath.toRadians(state.latitude);
+            const earthRadiusForCollision = Ellipsoid.WGS84.maximumRadius;
+            const metresPerRadianLongitude = earthRadiusForCollision * Math.max(0.01, Math.cos(latitudeRadForCollision));
+            const lookAheadDistance = Math.max(2.5, horizontalSpeed * DRONE_BUILDING_COLLISION_LOOKAHEAD_SECONDS + 2.0);
+            const sampleCount = horizontalSpeed > 0.5
+              ? Math.min(7, Math.max(2, Math.ceil(lookAheadDistance / 3.0)))
+              : 0;
+            const collisionExclusions: object[] = [];
+            // Keep the photorealistic tileset as the collision surface, but ignore
+            // the drone and other visual-only scene primitives (eclipse cones, stars, etc.).
+            for (let primitiveIndex = 0; primitiveIndex < current.scene.primitives.length; primitiveIndex += 1) {
+              const scenePrimitive = current.scene.primitives.get(primitiveIndex);
+              if (scenePrimitive && scenePrimitive !== photorealisticTileset) collisionExclusions.push(scenePrimitive);
+            }
+            const collisionDroneEntity = droneEntityRef.current;
+            const collisionDroneModel = droneModelRigRef.current?.model;
+            if (collisionDroneEntity) collisionExclusions.push(collisionDroneEntity);
+            if (collisionDroneModel) collisionExclusions.push(collisionDroneModel);
+            let currentSurfaceHeight: number | undefined;
+            let pathBlocked = false;
+            for (let sampleIndex = 0; sampleIndex <= sampleCount; sampleIndex += 1) {
+              const distanceAlongPath = sampleCount > 0 ? lookAheadDistance * sampleIndex / sampleCount : 0;
+              const eastDistance = horizontalSpeed > 0.5 ? state.velocityEast / horizontalSpeed * distanceAlongPath : 0;
+              const northDistance = horizontalSpeed > 0.5 ? state.velocityNorth / horizontalSpeed * distanceAlongPath : 0;
+              const sampleLatitude = clamp(
+                state.latitude + (northDistance / earthRadiusForCollision) * CesiumMath.DEGREES_PER_RADIAN,
+                -89.9,
+                89.9,
+              );
+              const sampleLongitude = wrapLongitude(
+                state.longitude + (eastDistance / metresPerRadianLongitude) * CesiumMath.DEGREES_PER_RADIAN,
+              );
+              let sampledSurfaceHeight: number | undefined;
+              try {
+                sampledSurfaceHeight = current.scene.sampleHeight(
+                  Cartographic.fromDegrees(sampleLongitude, sampleLatitude, 0),
+                  collisionExclusions,
+                  DRONE_BUILDING_COLLISION_SAMPLE_WIDTH_M,
+                );
+              } catch (collisionSampleError) {
+                // A missing/unready tile must not freeze flight or stop the render loop.
+                sampledSurfaceHeight = undefined;
+              }
+              if (typeof sampledSurfaceHeight !== 'number' || !Number.isFinite(sampledSurfaceHeight)) continue;
+              if (sampleIndex === 0) {
+                currentSurfaceHeight = sampledSurfaceHeight;
+              } else if (predictedAltitude < sampledSurfaceHeight + DRONE_BUILDING_COLLISION_CLEARANCE_M) {
+                pathBlocked = true;
+                break;
+              }
+            }
+            // If already over a roof/terrain and descending into it, land gently
+            // on the sampled surface instead of allowing the drone to clip through.
+            if (currentSurfaceHeight !== undefined &&
+                predictedAltitude < currentSurfaceHeight + DRONE_BUILDING_COLLISION_CLEARANCE_M) {
+              const safeOffset = currentSurfaceHeight + DRONE_BUILDING_COLLISION_CLEARANCE_M - droneReferenceElevationRef.current;
+              nextReferenceOffset = clamp(Math.max(nextReferenceOffset, safeOffset), DRONE_MIN_REFERENCE_OFFSET_M, DRONE_MAX_REFERENCE_OFFSET_M);
+              if (state.velocityUp < 0) state.velocityUp = 0;
+            }
+            // Stop horizontal thrust at the first occupied 3D footprint. Vertical
+            // input remains available so the pilot can climb above the roof and continue.
+            if (pathBlocked) {
+              state.velocityEast = 0;
+              state.velocityNorth = 0;
+              speedNow = Math.abs(state.velocityUp);
+            }
           }
           droneAltitudeOffsetRef.current = nextReferenceOffset;
           // Integrate in the WGS84 local tangent frame: east/north metres -> lon/lat.
@@ -4866,8 +4949,8 @@ export default function App() {
                 outlineWidth: 2,
                 style: LabelStyle.FILL_AND_OUTLINE,
                 pixelOffset: new Cartesian2(0, -8),
-                // Planet proxies are real 3D meshes, so keep their names above the sphere.
-                disableDepthTestDistance: Number.POSITIVE_INFINITY,
+                // Depth-test names against photorealistic buildings and the visible surface.
+                disableDepthTestDistance: 0,
                 showBackground: false,
               },
             });
@@ -4906,7 +4989,8 @@ export default function App() {
           }
           if ((name === 'Sun' || name === 'Moon') && entity.label) {
             entity.label.show = new ConstantProperty(true);
-            entity.label.disableDepthTestDistance = new ConstantProperty(Number.POSITIVE_INFINITY);
+            // Sun/Moon names are occluded by photorealistic 3D geometry too.
+            entity.label.disableDepthTestDistance = new ConstantProperty(0);
           }
 
           // Planet names use the plain named-star label treatment, not the old
@@ -4919,14 +5003,17 @@ export default function App() {
             const currentBackground = planetLabel.showBackground instanceof ConstantProperty
               ? planetLabel.showBackground.getValue(currentViewer.clock.currentTime)
               : planetLabel.showBackground;
-            if (currentFont !== 'bold 16px Arial, Helvetica, sans-serif' || currentBackground !== false) {
+            const currentDepthTestDistance = planetLabel.disableDepthTestDistance instanceof ConstantProperty
+              ? planetLabel.disableDepthTestDistance.getValue(currentViewer.clock.currentTime)
+              : planetLabel.disableDepthTestDistance;
+            if (currentFont !== 'bold 16px Arial, Helvetica, sans-serif' || currentBackground !== false || currentDepthTestDistance !== 0) {
               planetLabel.font = new ConstantProperty('bold 16px Arial, Helvetica, sans-serif');
               planetLabel.fillColor = new ConstantProperty(Color.WHITE);
               planetLabel.outlineColor = new ConstantProperty(Color.fromCssColorString('#05080D') ?? Color.BLACK);
               planetLabel.outlineWidth = new ConstantProperty(3);
               planetLabel.style = new ConstantProperty(LabelStyle.FILL_AND_OUTLINE);
               planetLabel.pixelOffset = new ConstantProperty(new Cartesian2(0, -10));
-              planetLabel.disableDepthTestDistance = new ConstantProperty(Number.POSITIVE_INFINITY);
+              planetLabel.disableDepthTestDistance = new ConstantProperty(0);
               planetLabel.showBackground = new ConstantProperty(false);
             }
           }
@@ -4943,7 +5030,7 @@ export default function App() {
             restoredLabel.outlineWidth = new ConstantProperty(3);
             restoredLabel.style = new ConstantProperty(LabelStyle.FILL_AND_OUTLINE);
             restoredLabel.pixelOffset = new ConstantProperty(new Cartesian2(0, -10));
-            restoredLabel.disableDepthTestDistance = new ConstantProperty(Number.POSITIVE_INFINITY);
+            restoredLabel.disableDepthTestDistance = new ConstantProperty(0);
             restoredLabel.showBackground = new ConstantProperty(false);
             entity.label = restoredLabel;
           }
@@ -6699,8 +6786,8 @@ export default function App() {
 
       {(cameraMode === 'ground' || cameraMode === 'fpv' || cameraMode === 'orbit') && (
         <div className="virtual-joysticks" aria-label="Drone touch controls">
-          <VirtualJoystick side="left" label="MOVE" onChange={handleLeftJoystickChange} />
-          <VirtualJoystick side="right" label="YAW / ALTITUDE" onChange={handleRightJoystickChange} />
+          <VirtualJoystick side="left" onChange={handleLeftJoystickChange} />
+          <VirtualJoystick side="right" onChange={handleRightJoystickChange} />
         </div>
       )}
       <div className="bottom-hints">
