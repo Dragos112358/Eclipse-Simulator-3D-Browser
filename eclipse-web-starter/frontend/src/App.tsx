@@ -54,7 +54,8 @@ import { HelpSearch, type HelpNavigation } from './components/help-search/HelpSe
 import type { EclipseCatalogEvent, EclipseCityRow } from './components/eclipse-catalog/types';
 import './simulator-menus.css';
 import './simulator-settings.css';
-import { PLANET_TEXTURES, SATURN_RINGS_TEXTURE } from './celestial-textures';
+import { PLANET_TEXTURES } from './celestial-textures';
+// SATURN_IAU_ORIENTED_3D_RING_MESH_AND_CRISP_LABELS_V8
 import { PlanetaryMeshRenderer } from './planetary-mesh-renderer';
 
 // CAMERA_PERSPECTIVES_WSL_PATCH_V1
@@ -4291,6 +4292,10 @@ export default function App() {
                 name,
                 positionEcef: celestialRenderPositionsRef.current[name],
                 radiusM: celestialRenderRadiiRef.current[name]?.x ?? 0,
+                physicalRadiusKm: celestialPositionsRef.current[name]?.physical_radius_km,
+                ringOuterRadiusKm: name === 'Saturn'
+                  ? celestialPositionsRef.current.Saturn?.ring_outer_radius_km
+                  : undefined,
               })),
           });
           eclipseOpticalEffectsRef.current?.update({
@@ -4308,13 +4313,7 @@ export default function App() {
           eclipseOpticalEffectsRef.current?.hide();
         }
 
-        // Saturn's ring billboard shares exactly the same per-frame proxy centre as Saturn.
-        const saturnPosition = celestialRenderPositionsRef.current.Saturn;
-        if (saturnPosition) {
-          const ringPosition = celestialRenderPositionsRef.current.SaturnRings ??
-            (celestialRenderPositionsRef.current.SaturnRings = new Cartesian3());
-          Cartesian3.clone(saturnPosition, ringPosition);
-        }
+        // Saturn's 3D ring plane is positioned by PlanetaryMeshRenderer.
 
         const baseFarPlane = getCelestialFarPlane(
           cameraModeRef.current,
@@ -4668,7 +4667,7 @@ export default function App() {
                 text: name,
                 show: true,
                 // Match named-star labels: clean text, black outline, no badge.
-                font: '14px sans-serif',
+                font: 'bold 16px Arial, Helvetica, sans-serif',
                 fillColor: Color.fromCssColorString('#f0f5ff') ?? Color.WHITE,
                 outlineColor: Color.BLACK.withAlpha(0.94),
                 outlineWidth: 2,
@@ -4727,13 +4726,13 @@ export default function App() {
             const currentBackground = planetLabel.showBackground instanceof ConstantProperty
               ? planetLabel.showBackground.getValue(currentViewer.clock.currentTime)
               : planetLabel.showBackground;
-            if (currentFont !== '14px sans-serif' || currentBackground !== false) {
-              planetLabel.font = new ConstantProperty('14px sans-serif');
-              planetLabel.fillColor = new ConstantProperty(Color.fromCssColorString('#f0f5ff') ?? Color.WHITE);
-              planetLabel.outlineColor = new ConstantProperty(Color.BLACK.withAlpha(0.94));
-              planetLabel.outlineWidth = new ConstantProperty(2);
+            if (currentFont !== 'bold 16px Arial, Helvetica, sans-serif' || currentBackground !== false) {
+              planetLabel.font = new ConstantProperty('bold 16px Arial, Helvetica, sans-serif');
+              planetLabel.fillColor = new ConstantProperty(Color.WHITE);
+              planetLabel.outlineColor = new ConstantProperty(Color.fromCssColorString('#05080D') ?? Color.BLACK);
+              planetLabel.outlineWidth = new ConstantProperty(3);
               planetLabel.style = new ConstantProperty(LabelStyle.FILL_AND_OUTLINE);
-              planetLabel.pixelOffset = new ConstantProperty(new Cartesian2(0, -8));
+              planetLabel.pixelOffset = new ConstantProperty(new Cartesian2(0, -10));
               planetLabel.disableDepthTestDistance = new ConstantProperty(Number.POSITIVE_INFINITY);
               planetLabel.showBackground = new ConstantProperty(false);
             }
@@ -4745,12 +4744,12 @@ export default function App() {
             const restoredLabel = new LabelGraphics();
             restoredLabel.text = new ConstantProperty(name);
             restoredLabel.show = new ConstantProperty(true);
-            restoredLabel.font = new ConstantProperty('14px sans-serif');
-            restoredLabel.fillColor = new ConstantProperty(Color.fromCssColorString('#f0f5ff') ?? Color.WHITE);
-            restoredLabel.outlineColor = new ConstantProperty(Color.BLACK.withAlpha(0.94));
-            restoredLabel.outlineWidth = new ConstantProperty(2);
+            restoredLabel.font = new ConstantProperty('bold 16px Arial, Helvetica, sans-serif');
+            restoredLabel.fillColor = new ConstantProperty(Color.WHITE);
+            restoredLabel.outlineColor = new ConstantProperty(Color.fromCssColorString('#05080D') ?? Color.BLACK);
+            restoredLabel.outlineWidth = new ConstantProperty(3);
             restoredLabel.style = new ConstantProperty(LabelStyle.FILL_AND_OUTLINE);
-            restoredLabel.pixelOffset = new ConstantProperty(new Cartesian2(0, -8));
+            restoredLabel.pixelOffset = new ConstantProperty(new Cartesian2(0, -10));
             restoredLabel.disableDepthTestDistance = new ConstantProperty(Number.POSITIVE_INFINITY);
             restoredLabel.showBackground = new ConstantProperty(false);
             entity.label = restoredLabel;
@@ -4780,103 +4779,7 @@ export default function App() {
           }
         }
 
-        // Saturn's ring billboard has real metre dimensions and the projected
-        // opening angle from the ephemeris-derived pole direction.
-        const saturn = sample.bodies.Saturn;
-        if (saturn && saturn.ring_outer_radius_km) {
-          const poleAltitude = CesiumMath.toRadians(saturn.saturn_pole_altitude_deg ?? 0);
-          const poleAzimuth = CesiumMath.toRadians(saturn.saturn_pole_azimuth_deg ?? 0);
-          const enuVector = (alt: number, az: number) => new Cartesian3(
-            Math.sin(az) * Math.cos(alt),
-            Math.cos(az) * Math.cos(alt),
-            Math.sin(alt),
-          );
-          const line = new Cartesian3(
-            saturn.direction_enu[0],
-            saturn.direction_enu[1],
-            saturn.direction_enu[2],
-          );
-          const pole = enuVector(poleAltitude, poleAzimuth);
-          const poleDot = Cartesian3.dot(line, pole);
-          const projectedPole = Cartesian3.subtract(
-            pole,
-            Cartesian3.multiplyByScalar(line, poleDot, new Cartesian3()),
-            new Cartesian3(),
-          );
-          const projectedPoleMagnitude = Cartesian3.magnitudeSquared(projectedPole);
-          let majorEnu: Cartesian3;
-          if (projectedPoleMagnitude > 1e-12) {
-            Cartesian3.normalize(projectedPole, projectedPole);
-            majorEnu = Cartesian3.cross(line, projectedPole, new Cartesian3());
-          } else {
-            // If we see Saturn almost pole-on, its projected rings are circular;
-            // choose an arbitrary stable in-plane axis because the rotation is moot.
-            const referenceAxis = Math.abs(line.z) < 0.9 ? Cartesian3.UNIT_Z : Cartesian3.UNIT_Y;
-            const fallbackProjected = Cartesian3.subtract(
-              referenceAxis,
-              Cartesian3.multiplyByScalar(
-                line,
-                Cartesian3.dot(referenceAxis, line),
-                new Cartesian3(),
-              ),
-              new Cartesian3(),
-            );
-            majorEnu = Cartesian3.cross(line, fallbackProjected, new Cartesian3());
-          }
-          Cartesian3.normalize(majorEnu, majorEnu);
-          const majorFixed = Matrix4.multiplyByPointAsVector(
-            enuToFixed,
-            majorEnu,
-            new Cartesian3(),
-          );
-          let ringRotation = CesiumMath.toRadians(saturn.ring_position_angle_deg ?? 0);
-          const anchorInverse = cameraAnchorInverseRef.current;
-          if (anchorInverse) {
-            const majorAnchor = Matrix4.multiplyByPointAsVector(
-              anchorInverse,
-              majorFixed,
-              new Cartesian3(),
-            );
-            ringRotation = Math.atan2(
-              Cartesian3.dot(majorAnchor, currentViewer.camera.up),
-              Cartesian3.dot(majorAnchor, currentViewer.camera.right),
-            );
-          }
-
-          const ringWidthM = (saturn.ring_outer_radius_km * 2 / saturn.distance_km) * celestialVisualDistance;
-          const projectedRatio = clamp(saturn.ring_projected_ratio ?? 0, 0.001, 1);
-          const ringHeightM = ringWidthM * projectedRatio;
-          const ringId = 'celestial-saturn-rings';
-          celestialRenderPositionsRef.current.SaturnRings ??=
-            new Cartesian3();
-          let ringEntity = currentViewer.entities.getById(ringId);
-          if (!ringEntity) {
-            ringEntity = currentViewer.entities.add({
-              id: ringId,
-              name: 'Saturn rings · DE441 orientation',
-              position: makeLiveCelestialPositionProperty(celestialRenderPositionsRef.current, 'SaturnRings'),
-              show: true,
-              billboard: {
-                image: SATURN_RINGS_TEXTURE,
-                width: ringWidthM,
-                height: ringHeightM,
-                sizeInMeters: true,
-                rotation: ringRotation,
-              },
-            });
-          } else {
-            if (!(ringEntity.position instanceof CallbackPositionProperty)) {
-              ringEntity.position = makeLiveCelestialPositionProperty(celestialRenderPositionsRef.current, 'SaturnRings');
-            }
-            ringEntity.show = true;
-            if (ringEntity.billboard) {
-              ringEntity.billboard.width = new ConstantProperty(ringWidthM);
-              ringEntity.billboard.height = new ConstantProperty(ringHeightM);
-              ringEntity.billboard.rotation = new ConstantProperty(ringRotation);
-            }
-          }
-        }
-
+        // Saturn's true 3D ring mesh is updated with the same IAU orientation as its globe.
 
         if (astronomicalTelemetryOpenRef.current) {
           const selectedTelemetryName = astronomicalTelemetryTargetRef.current;
