@@ -13,9 +13,11 @@ SATURN_RING_OUTER_RADIUS_KM = 136_780.0
 # Seven equally spaced ECEF samples cover +/- 3 hours around the requested instant.
 # A 1-hour grid widens the usable prediction window for high simulation rates.
 # Piecewise quintic Hermite interpolation gives continuous position, velocity and acceleration.
-# CELESTIAL_HIGH_SPEED_WINDOW_V1
+# DYNAMIC_CELESTIAL_INTERPOLATION_WINDOW_V12
+# The seven-point quintic Hermite window expands with simulation speed.
 POSITION_SAMPLE_STEP_SECONDS = 3_600.0
-POSITION_SAMPLE_OFFSETS_SECONDS = (-10_800.0, -7_200.0, -3_600.0, 0.0, 3_600.0, 7_200.0, 10_800.0)
+MAX_POSITION_SAMPLE_STEP_SECONDS = 360_000.0
+POSITION_SAMPLE_OFFSETS_MULTIPLIERS = (-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0)
 
 BODIES: tuple[tuple[str, str, float], ...] = (
     ("Sun", "sun", 695_700.0),
@@ -70,20 +72,24 @@ def calculate_celestial_positions(
     latitude: float,
     longitude: float,
     elevation_m: float = 0.0,
+    sample_step_seconds: float = POSITION_SAMPLE_STEP_SECONDS,
     ephemeris_name: str = "de441.bsp",
 ) -> dict[str, Any]:
     """Return apparent celestial data and seven global ECEF interpolation points.
 
-    Topocentric apparent alt/az, distances and angular sizes remain available for
-    telescope information. For scene placement, each body additionally carries
-    seven apparent ECEF positions from -10800 through +10800 seconds, at 3600-second
-    intervals. The frontend evaluates a piecewise quintic Hermite spline every
-    frame, with C2-continuous position, velocity and acceleration across boundaries.
+    The sample cadence is selected by the frontend clock rate. Normal playback
+    retains the original one-hour spacing; accelerated playback expands the
+    seven-point window to keep the current JulianDate inside the interpolator.
     """
+    sample_step = min(
+        MAX_POSITION_SAMPLE_STEP_SECONDS,
+        max(POSITION_SAMPLE_STEP_SECONDS, float(sample_step_seconds)),
+    )
+    sample_offsets_seconds = tuple(multiplier * sample_step for multiplier in POSITION_SAMPLE_OFFSETS_MULTIPLIERS)
     t = module.build_tt_time(year, month, day, hour, minute, second)
     sample_times = [
         module.ts.tt_jd(float(t.tt) + offset / 86400.0)
-        for offset in POSITION_SAMPLE_OFFSETS_SECONDS
+        for offset in sample_offsets_seconds
     ]
 
     observer_location = wgs84.latlon(
@@ -101,7 +107,6 @@ def calculate_celestial_positions(
     )
 
     bodies: dict[str, dict[str, Any]] = {}
-    sample_step = POSITION_SAMPLE_STEP_SECONDS
     for name, ephemeris_key, radius_km in BODIES:
         body = module.planets[ephemeris_key]
         apparent_samples = [
@@ -228,7 +233,7 @@ def calculate_celestial_positions(
     return {
         "ephemeris": ephemeris_name,
         "rate_interval_seconds": sample_step,
-        "position_sample_offsets_seconds": list(POSITION_SAMPLE_OFFSETS_SECONDS),
+        "position_sample_offsets_seconds": list(sample_offsets_seconds),
         "observer": {
             "latitude": float(latitude),
             "longitude": float(longitude),

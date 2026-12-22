@@ -86,6 +86,7 @@ class CelestialPositionsRequest(BaseModel):
     latitude: float = Field(ge=-90, le=90)
     longitude: float = Field(ge=-180, le=180)
     elevation_m: float = Field(default=0.0, ge=-500, le=100000)
+    sample_step_seconds: float = Field(default=3600.0, ge=3600.0, le=360000.0)
 
 
 def resolve_original_server_path() -> Path:
@@ -235,6 +236,7 @@ def celestial_positions(payload: CelestialPositionsRequest):
                 latitude=payload.latitude,
                 longitude=payload.longitude,
                 elevation_m=payload.elevation_m,
+                sample_step_seconds=payload.sample_step_seconds,
                 ephemeris_name=engine.ephemeris_name,
             )
     except EngineNotReady as exc:

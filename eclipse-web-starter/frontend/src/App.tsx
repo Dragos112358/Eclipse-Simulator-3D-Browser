@@ -324,7 +324,9 @@ const OVERHEAD_CAMERA_HEIGHT_M = 850;
 // Top-view zoom: close inspection down to a few metres, out to a full-Earth view.
 const OVERHEAD_CAMERA_MIN_HEIGHT_M = 2;
 const OVERHEAD_CAMERA_MAX_HEIGHT_M = 2_000_000_000; // 100,000 km · wide Earth overview
-const SIMULATION_RATE = 300; // 5 simulated minutes per real second.
+const SIMULATION_RATE = 300; // Default remains 5 simulated minutes per real second.
+const MAX_TIME_MULTIPLIER = 1_000_000;
+const CELESTIAL_ECEF_MAX_SAMPLE_STEP_SECONDS = 360_000;
 // Axele de înclinare vizuală în spațiul local al nodului Body (după axis-correction-ul din GLB).
 // Pitch (W/S) = în jurul axei laterale, roll (A/D) = în jurul axei longitudinale.
 const DRONE_LEAN_PITCH_AXIS = Cartesian3.UNIT_Y;
@@ -997,7 +999,6 @@ const MAIN_MENU_ENTRIES: MainMenuEntry[] = [
   { id: 'export', label: 'Video / Timelapse Export', icon: '▣' },
   { id: 'camera', label: 'Camera Perspectives', icon: '◉' },
   { id: 'live', label: 'Live Telemetry', icon: '⌁' },
-  { id: 'vfx', label: 'VFX / Graphics', icon: '✧' },
   { id: 'settings', label: 'Settings / Performance', icon: '⚙' },
   { id: 'weather', label: 'Weather Conditions', icon: '☁' },
   { id: 'map', label: '2D Eclipse Path Map', icon: '▱' },
@@ -1616,6 +1617,7 @@ export default function App() {
     setViewerInstant(target, true);
   }, [getUtcTime, getLocalSolarTime, setViewerInstant]);
 
+  // TIME_CONTROL_TOP_VIEW_SHADOWS_AND_HIGH_RATE_CELESTIAL_WINDOW_V12
   const setClockSpeed = useCallback((direction: 'forward' | 'reverse' | 'pause', magnitudeOverride?: number) => {
     const viewer = viewerRef.current;
     if (!viewer || viewer.isDestroyed()) return;
@@ -1629,9 +1631,9 @@ export default function App() {
     }
     const raw = magnitudeOverride ?? Math.abs(Number(timeSpeedInput));
     const requestedMagnitude = Number.isFinite(raw) && raw > 0 ? Math.max(0.01, raw) : 1;
-    const magnitude = Math.min(3_000, requestedMagnitude);
-    if (requestedMagnitude > 3_000) {
-      setTimeError('Maximum smooth astronomical playback is 3,000×. Higher speeds skip too much sky motion per rendered frame.');
+    const magnitude = Math.min(MAX_TIME_MULTIPLIER, requestedMagnitude);
+    if (requestedMagnitude > MAX_TIME_MULTIPLIER) {
+      setTimeError(`Maximum astronomical playback is ${MAX_TIME_MULTIPLIER.toLocaleString('en-US')}×.`);
     } else {
       setTimeError('');
     }
@@ -1647,7 +1649,7 @@ export default function App() {
   const changeSpeedFactor = useCallback((factor: 0.5 | 2) => {
     const raw = Number(timeSpeedInput);
     const current = Number.isFinite(raw) && raw > 0 ? raw : 1;
-    const next = current * factor;
+    const next = Math.min(MAX_TIME_MULTIPLIER, Math.max(0.01, current * factor));
     setTimeSpeedInput(String(next));
     if (timeDirection !== 'pause') setClockSpeed(timeDirection, next);
   }, [timeSpeedInput, timeDirection, setClockSpeed]);
@@ -2011,6 +2013,7 @@ export default function App() {
     cameraAnchorTransformRef.current = null;
     cameraAnchorInverseRef.current = null;
     cameraModeRef.current = 'ground';
+    solarEclipseShadowRef.current?.setTopViewEnabled(false);
     setCameraMode('ground');
     viewer.entities.removeById('eclipse-observer');
     setViewerInstant(instant, true);
@@ -2553,6 +2556,7 @@ export default function App() {
     dronePointerRef.current.dx = 0;
     dronePointerRef.current.dy = 0;
     cameraModeRef.current = nextMode;
+    solarEclipseShadowRef.current?.setTopViewEnabled(nextMode === 'overhead');
     setCameraMode(nextMode);
     setCameraPerspectivesOpen(false);
     const activeViewer = viewerRef.current;
@@ -2762,6 +2766,7 @@ export default function App() {
       solarEclipseShadowRef.current = new SolarEclipseShadowCones(viewer);
       solarEclipseShadowRef.current.setVisibility(showUmbraConeRef.current, showPenumbraConeRef.current, showAntumbraConeRef.current);
       solarEclipseShadowRef.current.setGroundProjectionVisibility(showUmbraGroundProjectionRef.current, showPenumbraGroundProjectionRef.current, showAntumbraGroundProjectionRef.current);
+      solarEclipseShadowRef.current.setTopViewEnabled(cameraModeRef.current === 'overhead');
       solarEclipseShadowRef.current.setAppearance({
         umbraColor: startupSettings.umbraShadowColor,
         umbraOpacity: startupSettings.umbraShadowOpacity,
@@ -4578,6 +4583,12 @@ export default function App() {
       const ephemerisSampleTime = JulianDate.clone(currentViewer.clock.currentTime);
       const instant = cesiumJulianDateToDate(ephemerisSampleTime);
       const calendarParts = dateToJulianCalendarParts(instant);
+      const activeClockRate = currentViewer.clock.shouldAnimate
+        ? Math.abs(currentViewer.clock.multiplier)
+        : 0;
+      const sampleStepSeconds = activeClockRate > 0
+        ? clamp(activeClockRate / 2.5, CELESTIAL_ECEF_SAMPLE_STEP_SECONDS, CELESTIAL_ECEF_MAX_SAMPLE_STEP_SECONDS)
+        : CELESTIAL_ECEF_SAMPLE_STEP_SECONDS;
       try {
         const sample = await calculateCelestialPositions({
           year: calendarParts.year,
@@ -4589,13 +4600,18 @@ export default function App() {
           latitude: observer.latitude,
           longitude: observer.longitude,
           elevation_m: observer.altitude,
+          sample_step_seconds: sampleStepSeconds,
         });
         if (!active || viewerRef.current !== currentViewer || currentViewer.isDestroyed()) return;
         // A time jump (including the start of a timelapse) can overtake an older
         // network request. Do not let an out-of-window response replace a newer
         // DE441 sample and pin celestial bodies at the interpolation clamp.
         const responseClockOffset = JulianDate.secondsDifference(currentViewer.clock.currentTime, ephemerisSampleTime);
-        if (Math.abs(responseClockOffset) > CELESTIAL_ECEF_MAX_OFFSET_SECONDS) {
+        const returnedSampleStep = Number(sample.rate_interval_seconds);
+        const responseWindowSeconds = Number.isFinite(returnedSampleStep) && returnedSampleStep > 0
+          ? Math.max(CELESTIAL_ECEF_MAX_OFFSET_SECONDS, returnedSampleStep * 3)
+          : CELESTIAL_ECEF_MAX_OFFSET_SECONDS;
+        if (Math.abs(responseClockOffset) > responseWindowSeconds) {
           scheduleNext(0);
           return;
         }
@@ -5033,6 +5049,7 @@ export default function App() {
     // use the same DE441 topocentric solution as the live celestial engine.
     orbitalMotionRef.current = null;
     cameraModeRef.current = 'ground';
+    solarEclipseShadowRef.current?.setTopViewEnabled(false);
     setCameraMode('ground');
     if (event.kind === 'solar') {
       const sun = solarHorizontalPosition(eventDate, lat, lon);
@@ -5366,6 +5383,7 @@ export default function App() {
     orbitalMotionRef.current = null;
 
     cameraModeRef.current = 'ground';
+    solarEclipseShadowRef.current?.setTopViewEnabled(false);
     setCameraMode('ground');
     setLatitude(lat.toFixed(5));
     setLongitude(lon.toFixed(5));
@@ -5464,6 +5482,7 @@ export default function App() {
       dronePointerRef.current.dy = 0;
       orbitalMotionRef.current = null;
       cameraModeRef.current = 'ground';
+      solarEclipseShadowRef.current?.setTopViewEnabled(false);
       setCameraMode('ground');
       viewer.entities.removeById('eclipse-observer');
       setLatitude(latitudeValue.toFixed(5));
@@ -6994,9 +7013,10 @@ export default function App() {
               <div className="time-control-section-title"><span>03</span> TIME SPEED & PLAYBACK</div>
               <div className="time-speed-control-row">
                 <button type="button" onClick={() => changeSpeedFactor(0.5)}>÷ 2</button>
-                <label><span>TIME MULTIPLIER</span><input value={timeSpeedInput} inputMode="decimal" onChange={(e) => setTimeSpeedInput(e.target.value)} onBlur={() => {
+                <label><span>TIME MULTIPLIER · MAX 1,000,000×</span><input type="number" min="0.01" max="1000000" step="any" value={timeSpeedInput} inputMode="decimal" onChange={(e) => setTimeSpeedInput(e.target.value)} onBlur={() => {
                   const v = Number(timeSpeedInput);
                   if (!Number.isFinite(v) || v <= 0) setTimeSpeedInput('1');
+                  else setTimeSpeedInput(String(Math.min(MAX_TIME_MULTIPLIER, v)));
                 }}/></label>
                 <button type="button" onClick={() => changeSpeedFactor(2)}>× 2</button>
               </div>
@@ -7005,6 +7025,7 @@ export default function App() {
                 <button type="button" className={timeDirection === 'pause' ? 'active pause' : ''} onClick={() => setClockSpeed('pause')}>Ⅱ PAUSE</button>
                 <button type="button" className={timeDirection === 'forward' ? 'active forward' : ''} onClick={() => setClockSpeed('forward')}>PLAY ››</button>
               </div>
+              <p className="time-control-note">Default: 300×. Maximum: 1,000,000× (about 11.6 simulated days per real second; two weeks per second is about 1,209,600×).</p>
               <div className="time-control-current"><span>CURRENT SIMULATION TIME</span><strong>{simulationTime}</strong></div>
             </section>
             {timeError && <div className="time-control-error" role="alert">{timeError}</div>}

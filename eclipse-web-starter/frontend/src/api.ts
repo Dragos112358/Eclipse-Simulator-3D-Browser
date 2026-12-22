@@ -128,6 +128,7 @@ export type CelestialPositionsRequest = {
   latitude: number;
   longitude: number;
   elevation_m: number;
+  sample_step_seconds?: number; // DYNAMIC_CELESTIAL_INTERPOLATION_WINDOW_V12
 };
 
 export type CelestialBodyPosition = {

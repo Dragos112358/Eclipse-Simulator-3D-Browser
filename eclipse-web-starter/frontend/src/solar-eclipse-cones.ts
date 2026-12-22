@@ -625,6 +625,8 @@ export class SolarEclipseShadowCones {
   private conePrimitives: Primitive[] = [];
   // SHADOW_POSTPROCESS_STAGE_RETURN_TYPE_FIX_V1: infer PostProcessStage | PostProcessStageComposite from Cesium's add() API.
   private groundProjectionStage: ReturnType<Viewer['scene']['postProcessStages']['add']> | null = null;
+  // TOP_VIEW_ONLY_SOLAR_SHADOWS_V12: preserve user toggles, gate actual rendering by camera mode.
+  private topViewEnabled = false;
 
   private showUmbraCone = false;
   private showPenumbraCone = false;
@@ -670,6 +672,28 @@ export class SolarEclipseShadowCones {
     this.groundProjectionStage = groundStage;
   }
 
+  // TOP_VIEW_ONLY_SOLAR_SHADOWS_V12
+  // Umbra/penumbra/antumbra ground projections and all 3D shadow cones are
+  // visible only in the dedicated overhead (top-down) camera mode. User checkbox
+  // selections are retained while other camera modes are active.
+  setTopViewEnabled(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (this.topViewEnabled === next) return;
+    this.topViewEnabled = next;
+    if (!next) {
+      this.removeConePrimitives();
+      this.lastConeSun = null;
+      this.lastConeMoon = null;
+      this.lastConeBuildAt = 0;
+    }
+    this.updateGroundProjectionStage();
+    if (next && this.latestSun && this.latestMoon &&
+        (this.showUmbraCone || this.showPenumbraCone || this.showAntumbraCone)) {
+      this.rebuildCones();
+    }
+    if (!this.viewer.isDestroyed()) this.viewer.scene.requestRender();
+  }
+
   setVisibility(showUmbra: boolean, showPenumbra: boolean, showAntumbra: boolean): void {
     if (this.showUmbraCone === showUmbra && this.showPenumbraCone === showPenumbra &&
         this.showAntumbraCone === showAntumbra) return;
@@ -710,8 +734,10 @@ export class SolarEclipseShadowCones {
     moonRadiusKm: number,
   ): void {
     if (this.viewer.isDestroyed()) return;
-    const anyVisible = this.showUmbraCone || this.showPenumbraCone || this.showAntumbraCone ||
-      this.showUmbraGroundProjection || this.showPenumbraGroundProjection || this.showAntumbraGroundProjection;
+    const anyVisible = this.topViewEnabled && (
+      this.showUmbraCone || this.showPenumbraCone || this.showAntumbraCone ||
+      this.showUmbraGroundProjection || this.showPenumbraGroundProjection || this.showAntumbraGroundProjection
+    );
 
     if (!finiteCartesian(sunEcef) || !finiteCartesian(moonEcef)) {
       this.latestSun = null;
@@ -755,7 +781,7 @@ export class SolarEclipseShadowCones {
     const stage = this.groundProjectionStage;
     if (!stage || this.viewer.isDestroyed()) return;
     stage.enabled = Boolean(
-      this.latestSun && this.latestMoon &&
+      this.topViewEnabled && this.latestSun && this.latestMoon &&
       (this.showUmbraGroundProjection || this.showPenumbraGroundProjection || this.showAntumbraGroundProjection)
     );
   }
@@ -781,7 +807,7 @@ export class SolarEclipseShadowCones {
 
   private rebuildCones(now = performance.now()): void {
     this.removeConePrimitives();
-    if (this.viewer.isDestroyed() || !this.latestSun || !this.latestMoon ||
+    if (this.viewer.isDestroyed() || !this.topViewEnabled || !this.latestSun || !this.latestMoon ||
         (!this.showUmbraCone && !this.showPenumbraCone && !this.showAntumbraCone)) {
       this.lastConeSun = null;
       this.lastConeMoon = null;
