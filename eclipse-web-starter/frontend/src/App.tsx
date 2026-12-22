@@ -696,6 +696,24 @@ function cesiumJulianDateFromUt(julianDay: number): JulianDate {
   return new JulianDate(dayNumber, secondsOfDay, TimeStandard.UTC);
 }
 
+/** CESIUM_PRE1972_JULIAN_DATE_TO_DATE_SAFE_V5
+ * Convert Cesium's internal TAI JulianDate to an absolute JavaScript Date.
+ * Cesium's built-in Gregorian Date conversion is not reliable
+ * this far before the common era and can move the displayed Julian date by
+ * one day. Before the first Cesium leap-second entry (1972), Cesium uses its
+ * initial TAI-UTC offset of 10 seconds; remove that offset before converting
+ * the absolute JD to Unix-epoch milliseconds. Modern dates keep Cesium's
+ * standard converter and its complete leap-second handling.
+ */
+function cesiumJulianDateToDate(value: JulianDate): Date {
+  const taiJulianDay = value.dayNumber + value.secondsOfDay / 86_400;
+  if (taiJulianDay < 2_441_317.5) {
+    const utcJulianDay = taiJulianDay - 10 / 86_400;
+    return new Date((utcJulianDay - 2_440_587.5) * 86_400_000);
+  }
+  return JulianDate.toDate(value);
+}
+
 function formatCalendarYear(year: number): string {
   if (year >= 0 && year <= 9999) return String(year).padStart(4, '0');
   return `${year < 0 ? '-' : '+'}${String(Math.abs(year)).padStart(6, '0')}`;
@@ -1529,7 +1547,7 @@ export default function App() {
 
   const getCurrentViewerDate = useCallback(() => {
     const viewer = viewerRef.current;
-    return viewer && !viewer.isDestroyed() ? JulianDate.toDate(viewer.clock.currentTime) : null;
+    return viewer && !viewer.isDestroyed() ? cesiumJulianDateToDate(viewer.clock.currentTime) : null;
   }, []);
 
   const getLocalSolarTime = useCallback(() => {
@@ -1639,7 +1657,7 @@ export default function App() {
       setTimeError('The astronomical clock is not ready yet.');
       return;
     }
-    const instant = JulianDate.toDate(viewer.clock.currentTime);
+    const instant = cesiumJulianDateToDate(viewer.clock.currentTime);
     const calendarParts = dateToJulianCalendarParts(instant);
     const longitude = droneStateRef.current?.longitude ?? droneTelemetry.longitude;
     formatClockFields(instant, longitude);
@@ -1831,7 +1849,7 @@ export default function App() {
 
   const openVideoExport = useCallback(() => {
     const viewer = viewerRef.current;
-    const now = viewer && !viewer.isDestroyed() ? JulianDate.toDate(viewer.clock.currentTime) : new Date();
+    const now = viewer && !viewer.isDestroyed() ? cesiumJulianDateToDate(viewer.clock.currentTime) : new Date();
     const end = new Date(now.getTime() + 2 * 60 * 60 * 1000);
     const startFields = videoExportUtcFields(now);
     const stopFields = videoExportUtcFields(end);
@@ -1868,7 +1886,7 @@ export default function App() {
   const loadEclipsePathForCurrentTime = useCallback(async () => {
     const viewer = viewerRef.current;
     const instant = viewer && !viewer.isDestroyed()
-      ? JulianDate.toDate(viewer.clock.currentTime)
+      ? cesiumJulianDateToDate(viewer.clock.currentTime)
       : new Date(`${date}T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00Z`);
     if (Number.isNaN(instant.getTime())) {
       setEclipsePathError('The simulation clock does not contain a valid date/time.');
@@ -1956,7 +1974,7 @@ export default function App() {
     const state = droneStateRef.current;
     if (!viewer || viewer.isDestroyed() || !state) return null;
     return {
-      dateTimeUtc: JulianDate.toDate(viewer.clock.currentTime).toISOString(),
+      dateTimeUtc: cesiumJulianDateToDate(viewer.clock.currentTime).toISOString(),
       latitude: state.latitude,
       longitude: state.longitude,
       altitudeM: state.altitude,
@@ -2312,7 +2330,7 @@ export default function App() {
     try {
       const viewer = viewerRef.current;
       const now = viewer && !viewer.isDestroyed()
-        ? JulianDate.toDate(viewer.clock.currentTime)
+        ? cesiumJulianDateToDate(viewer.clock.currentTime)
         : new Date(`${date}T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00Z`);
       if (Number.isNaN(now.getTime())) throw new Error('The simulation clock does not contain a valid UTC date/time.');
 
@@ -2322,7 +2340,7 @@ export default function App() {
       const lat = drone?.latitude ?? droneTelemetry.latitude;
       const lon = drone?.longitude ?? droneTelemetry.longitude;
       const elevationM = drone?.altitude ?? droneTelemetry.absoluteAltitude;
-      // JulianDate.toDate() is a proleptic-Gregorian JavaScript Date. Convert its
+      // cesiumJulianDateToDate() is a proleptic-Gregorian JavaScript Date. Convert its
       // absolute instant back to the catalogue calendar before sending it to Python.
       const calendarParts = dateToJulianCalendarParts(now);
       const dateValue = formatCalendarDate(calendarParts);
@@ -4015,7 +4033,7 @@ export default function App() {
               latitude: state.latitude,
               longitude: state.longitude,
             });
-            setSimulationTime(formatCalendarDateTime(JulianDate.toDate(current.clock.currentTime)));
+            setSimulationTime(formatCalendarDateTime(cesiumJulianDateToDate(current.clock.currentTime)));
           }
         }
       };
@@ -4375,7 +4393,7 @@ export default function App() {
         clockUiTimer += 1;
         if (clockUiTimer % 6 === 0) {
           const current = activeViewer();
-          if (current) setSimulationTime(formatCalendarDateTime(JulianDate.toDate(current.clock.currentTime)));
+          if (current) setSimulationTime(formatCalendarDateTime(cesiumJulianDateToDate(current.clock.currentTime)));
         }
       };
       viewer.clock.onTick.addEventListener(onClockTick);
@@ -4538,7 +4556,7 @@ export default function App() {
 
       const requestStartedAt = performance.now();
       const ephemerisSampleTime = JulianDate.clone(currentViewer.clock.currentTime);
-      const instant = JulianDate.toDate(ephemerisSampleTime);
+      const instant = cesiumJulianDateToDate(ephemerisSampleTime);
       const calendarParts = dateToJulianCalendarParts(instant);
       try {
         const sample = await calculateCelestialPositions({
@@ -5028,7 +5046,7 @@ export default function App() {
     const utcMinute = targetCalendar.minute;
     const utcSecond = targetCalendar.second;
     const eventJulianDate = cesiumJulianDateFromUt(targetJdUt);
-    const eventDate = JulianDate.toDate(eventJulianDate);
+    const eventDate = cesiumJulianDateToDate(eventJulianDate);
 
     currentViewer.clock.currentTime = eventJulianDate;
     currentViewer.clock.shouldAnimate = false;
@@ -5218,6 +5236,28 @@ export default function App() {
         const longitude = Number(props?.spawn_longitude);
         const targetUtJd = Number(props?.spawn_ut_jd);
         const magnitude = Number(props?.spawn_magnitude);
+
+        if (event.year === -13000 && event.month === 4) {
+          const formatJd = (jd: number) => {
+            if (!Number.isFinite(jd)) return 'INVALID';
+            const p = julianDayToCalendarParts(jd);
+            return `${p.year}-${String(p.month).padStart(2, '0')}-${String(p.day).padStart(2, '0')} ${String(p.hour).padStart(2, '0')}:${String(p.minute).padStart(2, '0')}:${String(p.second).padStart(2, '0')}`;
+          };
+
+          const catalogUt = Number(event.jd_ut);
+          const globalUt = Number(props?.maximum_ut_jd);
+
+          console.table({
+            catalog_date: event.date_label,
+            catalog_UT: formatJd(catalogUt),
+            global_DE441_UT: formatJd(globalUt),
+            local_spawn_UT: formatJd(targetUtJd),
+            local_minus_catalog_days: targetUtJd - catalogUt,
+            global_minus_catalog_days: globalUt - catalogUt,
+            catalog_JD_TT: event.jd_tt,
+            local_spawn_JD_TT: props?.spawn_tt_jd,
+          });
+        }
         if (
           String(props?.eclipse_type ?? '').toLowerCase() === 'annular' &&
           Number.isFinite(latitude) && latitude >= -90 && latitude <= 90 &&
@@ -5548,7 +5588,7 @@ export default function App() {
       const outputSize = videoExportResolution === '3840x2160' ? { width: 3840, height: 2160 } : { width: 1920, height: 1080 };
       const fps = Number(videoExportFps);
       const mode = videoExportMode;
-      let startTime = JulianDate.toDate(viewer.clock.currentTime);
+      let startTime = cesiumJulianDateToDate(viewer.clock.currentTime);
       let stopTime: Date | null = null;
       let multiplier = 0;
       if (mode === 'timelapse') {
@@ -5666,7 +5706,7 @@ export default function App() {
             clockPlayingRef.current = false;
             setPlaying(false);
             setTimeDirection('pause');
-            setSimulationTime(formatCalendarDateTime(JulianDate.toDate(viewer.clock.currentTime)));
+            setSimulationTime(formatCalendarDateTime(cesiumJulianDateToDate(viewer.clock.currentTime)));
           }
         } else if (!viewer.isDestroyed()) {
           viewer.clock.multiplier = session!.previousClockMultiplier;
@@ -5729,7 +5769,7 @@ export default function App() {
         if (!videoExportSessionRef.current || videoExportSessionRef.current !== session) return;
         session!.completedNaturally = completedNaturally;
         if (session!.mode === 'timelapse' && !viewer.isDestroyed()) {
-          setViewerInstant(JulianDate.toDate(viewer.clock.currentTime), false);
+          setViewerInstant(cesiumJulianDateToDate(viewer.clock.currentTime), false);
           viewer.clock.multiplier = 0;
           viewer.clock.shouldAnimate = false;
           clockPlayingRef.current = false;
@@ -5769,14 +5809,14 @@ export default function App() {
           return;
         }
         if (activeSession.mode === 'timelapse' && activeSession.stopTime) {
-          const currentMs = JulianDate.toDate(viewer.clock.currentTime).getTime();
+          const currentMs = cesiumJulianDateToDate(viewer.clock.currentTime).getTime();
           const startMs = activeSession.startTime.getTime();
           const stopMs = activeSession.stopTime.getTime();
           const progress = clamp((currentMs - startMs) / (stopMs - startMs), 0, 1);
           if (performance.now() - activeSession.lastUiUpdate > 350) {
             activeSession.lastUiUpdate = performance.now();
             setVideoExportProgress(progress * 100);
-            setVideoExportStatus(`Timelapse ${Math.round(progress * 100)}% · ${formatCalendarDateTime(JulianDate.toDate(viewer.clock.currentTime))}`);
+            setVideoExportStatus(`Timelapse ${Math.round(progress * 100)}% · ${formatCalendarDateTime(cesiumJulianDateToDate(viewer.clock.currentTime))}`);
           }
           if (currentMs >= stopMs) {
             setViewerInstant(activeSession.stopTime, false);
@@ -5824,7 +5864,7 @@ export default function App() {
           setTimeDirection(activeSession.previousClockShouldAnimate
             ? (activeSession.previousClockMultiplier < 0 ? 'reverse' : 'forward')
             : 'pause');
-          setSimulationTime(formatCalendarDateTime(JulianDate.toDate(activeSession.previousClockTime)));
+          setSimulationTime(formatCalendarDateTime(cesiumJulianDateToDate(activeSession.previousClockTime)));
           activeSession.viewer.resolutionScale = activeSession.previousResolutionScale;
           activeSession.viewer.resize();
           activeSession.viewer.scene.requestRender();
@@ -5844,7 +5884,7 @@ export default function App() {
           setTimeDirection(snapshot.clockShouldAnimate
             ? (snapshot.clockMultiplier < 0 ? 'reverse' : 'forward')
             : 'pause');
-          setSimulationTime(formatCalendarDateTime(JulianDate.toDate(snapshot.clockTime)));
+          setSimulationTime(formatCalendarDateTime(cesiumJulianDateToDate(snapshot.clockTime)));
           snapshot.viewer.resolutionScale = snapshot.resolutionScale;
           snapshot.viewer.resize();
           snapshot.viewer.scene.requestRender();
@@ -6019,7 +6059,7 @@ export default function App() {
   const resultTitle = result?.eclipse_visible ? result.eclipse_type.toUpperCase() : 'NO LOCAL ECLIPSE';
   const headingCardinal = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(droneTelemetry.heading / 45) % 8];
   const hudViewer = viewerRef.current;
-  const hudInstant = hudViewer && !hudViewer.isDestroyed() ? JulianDate.toDate(hudViewer.clock.currentTime) : null;
+  const hudInstant = hudViewer && !hudViewer.isDestroyed() ? cesiumJulianDateToDate(hudViewer.clock.currentTime) : null;
   const hudUtc = formatHudDateTime(hudInstant);
   const hudLocalSolarInstant = hudInstant
     ? new Date(hudInstant.getTime() + Math.round(droneTelemetry.longitude * 240) * 1000)
@@ -7049,7 +7089,7 @@ export default function App() {
 
             <section className="video-export-card">
               <div className="video-export-section-title"><span>1</span> RECORDING START TIME (UTC)</div>
-              <div className="video-export-current-row"><span>Start date and time in UTC</span><button type="button" onClick={() => { const fields = videoExportUtcFields(JulianDate.toDate(viewerRef.current!.clock.currentTime)); setVideoExportStartDate(fields.date); setVideoExportStartTime(fields.time); }} disabled={!globeReady || videoExportRecording || videoExportBusy}>SET CURRENT TIME (LIVE)</button></div>
+              <div className="video-export-current-row"><span>Start date and time in UTC</span><button type="button" onClick={() => { const fields = videoExportUtcFields(cesiumJulianDateToDate(viewerRef.current!.clock.currentTime)); setVideoExportStartDate(fields.date); setVideoExportStartTime(fields.time); }} disabled={!globeReady || videoExportRecording || videoExportBusy}>SET CURRENT TIME (LIVE)</button></div>
               <div className="video-export-date-row">
                 <label>DATE<input type="text" inputMode="text" placeholder="YYYY-MM-DD or ±YYYYYY-MM-DD" value={videoExportStartDate} onChange={(event) => setVideoExportStartDate(event.target.value)} disabled={videoExportMode === 'live' || videoExportRecording || videoExportBusy}/></label>
                 <label>UTC TIME<input type="time" step="1" value={videoExportStartTime} onChange={(event) => setVideoExportStartTime(event.target.value)} disabled={videoExportMode === 'live' || videoExportRecording || videoExportBusy}/></label>
@@ -7059,7 +7099,7 @@ export default function App() {
 
             <section className="video-export-card">
               <div className="video-export-section-title"><span>2</span> RECORDING STOP TIME (UTC)</div>
-              <div className="video-export-current-row"><span>Stop date and time in UTC</span><button type="button" onClick={() => { const fields = videoExportUtcFields(JulianDate.toDate(viewerRef.current!.clock.currentTime)); setVideoExportStopDate(fields.date); setVideoExportStopTime(fields.time); }} disabled={!globeReady || videoExportRecording || videoExportBusy || videoExportMode === 'live'}>SET CURRENT TIME (LIVE)</button></div>
+              <div className="video-export-current-row"><span>Stop date and time in UTC</span><button type="button" onClick={() => { const fields = videoExportUtcFields(cesiumJulianDateToDate(viewerRef.current!.clock.currentTime)); setVideoExportStopDate(fields.date); setVideoExportStopTime(fields.time); }} disabled={!globeReady || videoExportRecording || videoExportBusy || videoExportMode === 'live'}>SET CURRENT TIME (LIVE)</button></div>
               <div className="video-export-date-row">
                 <label>DATE<input type="text" inputMode="text" placeholder="YYYY-MM-DD or ±YYYYYY-MM-DD" value={videoExportStopDate} onChange={(event) => setVideoExportStopDate(event.target.value)} disabled={videoExportMode === 'live' || videoExportRecording || videoExportBusy}/></label>
                 <label>UTC TIME<input type="time" step="1" value={videoExportStopTime} onChange={(event) => setVideoExportStopTime(event.target.value)} disabled={videoExportMode === 'live' || videoExportRecording || videoExportBusy}/></label>
