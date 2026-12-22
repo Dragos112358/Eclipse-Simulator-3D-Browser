@@ -140,6 +140,8 @@ type SimulatorSettings = {
   waterEffect: boolean;
   showDrone: boolean;
   showHudTelemetry: boolean;
+  // OPTIONAL_PHOTOREALISTIC_BUILDING_COLLISIONS_V22
+  buildingCollisionsEnabled: boolean;
   hideUi: boolean;
   mouseSensitivity: number;
   defaultFov: number;
@@ -169,6 +171,7 @@ const DEFAULT_SIMULATOR_SETTINGS: SimulatorSettings = {
   waterEffect: true,
   showDrone: true,
   showHudTelemetry: true,
+  buildingCollisionsEnabled: false,
   hideUi: false,
   mouseSensitivity: 1,
   defaultFov: 90,
@@ -219,6 +222,7 @@ function normalizeSimulatorSettings(input: Partial<SimulatorSettings> | null | u
     waterEffect: Boolean(value.waterEffect),
     showDrone: Boolean(value.showDrone),
     showHudTelemetry: value.showHudTelemetry !== false,
+    buildingCollisionsEnabled: value.buildingCollisionsEnabled === true,
     hideUi: Boolean(value.hideUi),
     mouseSensitivity: clampNumber(value.mouseSensitivity, DEFAULT_SIMULATOR_SETTINGS.mouseSensitivity, 0.25, 2.5),
     defaultFov: clampNumber(value.defaultFov, DEFAULT_SIMULATOR_SETTINGS.defaultFov, 35, 115),
@@ -2659,6 +2663,23 @@ export default function App() {
       orbitalMotionRef.current = null;
     }
 
+    // TOP_VIEW_NO_FLIGHT_CONTROLS_OR_COLLISION_QUERIES_V21
+    // Top view is a map-navigation mode, not a flight mode. Freeze any residual
+    // inertia and discard held inputs so the globe/camera cannot drift under the map.
+    if (nextMode === 'overhead') {
+      state.velocityEast = 0;
+      state.velocityNorth = 0;
+      state.velocityUp = 0;
+      droneKeysRef.current.clear();
+      droneJoystickRef.current.leftX = 0;
+      droneJoystickRef.current.leftY = 0;
+      droneJoystickRef.current.rightX = 0;
+      droneJoystickRef.current.rightY = 0;
+      dronePointerRef.current.active = false;
+      dronePointerRef.current.dx = 0;
+      dronePointerRef.current.dy = 0;
+    }
+
     // Re-anchor Cesium's stable camera frame at the drone's new position.
     cameraAnchorTransformRef.current = null;
     cameraAnchorInverseRef.current = null;
@@ -3165,7 +3186,8 @@ export default function App() {
         const storedKey = getStoredControlKey(event);
         if (storedKey) {
           event.preventDefault();
-          keys.add(storedKey);
+          // Keyboard flight controls are intentionally inactive in top-down map mode.
+          if (cameraModeRef.current !== 'overhead') keys.add(storedKey);
         }
         if (event.key.toLowerCase() === 'escape') setEclipsePanelOpen(false);
       };
@@ -3743,16 +3765,34 @@ export default function App() {
             dronePointerRef.current.dx = 0;
             dronePointerRef.current.dy = 0;
           }
-          const isDown = (code: string, fallback: string) => !timelapseCaptureActive && (keys.has(code) || keys.has(fallback));
+          const flightControlsEnabled = cameraModeRef.current !== 'overhead';
+          const isDown = (code: string, fallback: string) =>
+            flightControlsEnabled && !timelapseCaptureActive && (keys.has(code) || keys.has(fallback));
           const joystick = droneJoystickRef.current;
-          forward = clamp(Number(isDown('KeyW', 'w')) - Number(isDown('KeyS', 's')) - joystick.leftY, -1, 1);
-          right = clamp(Number(isDown('KeyD', 'd')) - Number(isDown('KeyA', 'a')) + joystick.leftX, -1, 1);
-          const vertical = clamp(Number(isDown('KeyE', 'e')) - Number(isDown('KeyQ', 'q')) - joystick.rightY, -1, 1);
+          if (!flightControlsEnabled) {
+            // Defensive per-frame reset: stale touch/key state cannot move or yaw the drone.
+            state.velocityEast = 0;
+            state.velocityNorth = 0;
+            state.velocityUp = 0;
+            joystick.leftX = 0;
+            joystick.leftY = 0;
+            joystick.rightX = 0;
+            joystick.rightY = 0;
+          }
+          forward = flightControlsEnabled
+            ? clamp(Number(isDown('KeyW', 'w')) - Number(isDown('KeyS', 's')) - joystick.leftY, -1, 1)
+            : 0;
+          right = flightControlsEnabled
+            ? clamp(Number(isDown('KeyD', 'd')) - Number(isDown('KeyA', 'a')) + joystick.leftX, -1, 1)
+            : 0;
+          const vertical = flightControlsEnabled
+            ? clamp(Number(isDown('KeyE', 'e')) - Number(isDown('KeyQ', 'q')) - joystick.rightY, -1, 1)
+            : 0;
           // The right stick's horizontal axis yaws the aircraft; positive is right/clockwise.
-          if (Math.abs(joystick.rightX) > 0.001) {
+          if (flightControlsEnabled && Math.abs(joystick.rightX) > 0.001) {
             state.heading = ((state.heading + joystick.rightX * DRONE_VIRTUAL_YAW_RATE_RAD_S * dt) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
           }
-          const boost = isDown('ShiftLeft', 'shift') || isDown('ShiftRight', 'shift') ? 2 : 1;
+          const boost = flightControlsEnabled && (isDown('ShiftLeft', 'shift') || isDown('ShiftRight', 'shift')) ? 2 : 1;
 
           // Normalize only the horizontal pair, so W+D keeps a constant horizontal
           // speed. Vertical thrust is an independent axis: W+E applies full forward
@@ -3840,7 +3880,13 @@ export default function App() {
           // Scene.sampleHeight samples the currently rendered globe/3D Tiles surface.
           // Probe the drone's current footprint plus a short predicted path so it
           // cannot pass through a building between animation frames at 300 km/h.
-          if (photorealisticTileset && !photorealisticTileset.isDestroyed() &&
+          // Top view is camera/map navigation only: do not run any scene-height
+          // or photorealistic-building collision queries while it is active.
+          // OPTIONAL_PHOTOREALISTIC_BUILDING_COLLISIONS_V22
+          // Expensive scene-height queries are opt-in. Top View is always query-free.
+          if (simulatorSettingsRef.current.buildingCollisionsEnabled &&
+              cameraModeRef.current !== 'overhead' &&
+              photorealisticTileset && !photorealisticTileset.isDestroyed() &&
               current.scene.sampleHeightSupported &&
               timestamp - lastBuildingCollisionCheckAt >= DRONE_BUILDING_COLLISION_INTERVAL_MS) {
             lastBuildingCollisionCheckAt = timestamp;
@@ -6542,6 +6588,8 @@ export default function App() {
               <section id="help-anchor-flight" data-help-section="flight" className="simulator-settings-section">
                 <div className="simulator-settings-section-title"><span>03</span><h3>FLIGHT, CAMERA &amp; INTERFACE</h3></div>
                 <label className="simulator-settings-check"><input type="checkbox" checked={settingsDraft.showDrone} onChange={(event) => setSettingsDraft((current) => ({ ...current, showDrone: event.target.checked }))}/><span>Show drone model and marker</span></label>
+                <label className="simulator-settings-check"><input type="checkbox" checked={settingsDraft.buildingCollisionsEnabled} onChange={(event) => setSettingsDraft((current) => ({ ...current, buildingCollisionsEnabled: event.target.checked }))}/><span>Building collision detection (can reduce performance)</span></label>
+                <p className="simulator-settings-hint">When enabled, the simulator queries nearby Google Photorealistic 3D Tiles to stop the drone at building surfaces. Disabled by default for smoother flight. Collision queries remain off in Top View.</p>
                 <label className="simulator-settings-check"><input type="checkbox" checked={settingsDraft.hideUi} onChange={(event) => setSettingsDraft((current) => ({ ...current, hideUi: event.target.checked }))}/><span>Hide simulator interface (a SHOW UI button remains)</span></label>
                 <div className="simulator-settings-slider-row">
                   <label htmlFor="settings-sensitivity">Mouse-look sensitivity <strong>{settingsDraft.mouseSensitivity.toFixed(2)}×</strong></label>
