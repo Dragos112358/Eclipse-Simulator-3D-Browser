@@ -26,11 +26,10 @@ export const SOLAR_PROXY_DEPTH_OFFSET_M = 250_000;
 const PI = Math.PI;
 const DEG = PI / 180;
 const BEAD_POSITION_ANGLES_DEG = [10, -5, 22, -23, 32, -31] as const;
-const DIAMOND_EDGE_OFFSET_DEG = 0.3; // Exact angular offset used by the Unreal implementation.
-const BAILEY_EDGE_OFFSET_DEG = 0.28; // Exact angular offset used by the Unreal implementation.
 const DIAMOND_START_COVERAGE = 0.997;   // 99.7%, matching the supplied Unreal logic.
 const BEADS_START_COVERAGE = 0.99925;   // 99.925%, matching the supplied Unreal logic.
 const OPTICAL_EFFECTS_END_COVERAGE = 0.99999;
+// ECLIPSE_CONTACT_LIGHTS_ON_LUNAR_LIMB_V27
 // The outer coronal streamers extend to 1.85 apparent solar radii.
 const CORONA_TEXTURE_URL = "/textures/eclipse-corona-unreal-mask-v3.png"; // CORONA_CAMERA_VISIBILITY_AND_LUMINANCE_MASK_V3_1
 const CORONA_BILLBOARD_RADIUS_IN_MOON_RADII = 1.80; // bright corona edge maps to ~1.30 lunar radii; faint streamers fade beyond.
@@ -497,14 +496,21 @@ export class EclipseOpticalEffects {
     // cameraToSun/cameraToMoon are the normalized vectors used by the solar-disc
     // renderer too, so the diamond flash and Bailey beads stay locked to the lunar limb.
 
-    const sunProxyDistance = input.visualDistanceM + SOLAR_PROXY_DEPTH_OFFSET_M;
-    const sunProxyRadius = Math.tan(sunAngularRadius) * sunProxyDistance;
-    const moonProxyRadius = Math.tan(moonAngularRadius) * input.visualDistanceM;
+    // Put contact-light centres on the exact projected lunar limb. Keep a tiny
+    // depth bias behind the Moon so its foreground disc naturally masks the
+    // inward half of each light source instead of letting it paint over the Moon.
+    const contactLightPlaneDistanceM = input.visualDistanceM + 2_500;
+    const moonProxyRadius = Math.tan(moonAngularRadius) * contactLightPlaneDistanceM;
+    const lunarLimbAngularRadius = moonAngularRadius;
 
     // TOTALITY_CORONA_REFERENCE_PHOTO_V4
     // Use the user's photographed corona as a transparent annulus. Its outer
     // edge is 1.40 lunar radii: only 20% of the Moon's diameter extends beyond
     // each limb. The centre is transparent so the foreground Moon stays black.
+    // Restore the separate photographed corona billboard at true totality.
+    // ECLIPSE_CORONA_TOTALITY_AND_EXACT_OCCULTATION_MASK_V32
+    // The true corona is visible only while the Moon fully covers the solar
+    // photosphere. The grey solar crescent remains naturally visible in partiality.
     const coronaTotalAlpha = isTotality ? 1 : 0;
     //const coronaTotalAlpha = 0;
     if (coronaTotalAlpha > 0) {
@@ -539,11 +545,17 @@ export class EclipseOpticalEffects {
         const fallback = Math.abs(cameraToMoon.z) < 0.9 ? Cartesian3.UNIT_Z : Cartesian3.UNIT_Y;
         Cartesian3.normalize(Cartesian3.cross(cameraToMoon, fallback, rotationAxis), rotationAxis);
       }
-      const diamondDirection = rotateAroundAxis(cameraToMoon, rotationAxis, DIAMOND_EDGE_OFFSET_DEG * DEG);
+      // The white core is centred exactly on the apparent lunar limb toward the Sun.
+      // Its smaller 10%-of-disc-diameter sprite is then naturally cut by the black
+      // foreground Moon overlap, leaving a compact contact flash attached to the edge.
+      const diamondDirection = rotateAroundAxis(cameraToMoon, rotationAxis, lunarLimbAngularRadius);
       this.diamond.show = pulse > 0.001;
-      this.diamond.position = pointOnProxySphere(input.cameraPositionEcef, diamondDirection, input.visualDistanceM + 2_500);
-      // Larger than the photosphere so the star-shaped flash extends beyond the limb.
-      this.diamond.width = Math.max(1, 2 * sunProxyRadius * 0.68);
+      this.diamond.position = pointOnProxySphere(
+        input.cameraPositionEcef,
+        diamondDirection,
+        contactLightPlaneDistanceM,
+      );
+      this.diamond.width = Math.max(1, 2 * moonProxyRadius * 0.10);
       this.diamond.height = this.diamond.width;
       this.diamond.color = new Color(1, 0.99, 0.92, clamp(pulse * 0.92, 0, 0.92));
       this.diamond.scale = 0.86 + pulse * 0.24;
@@ -562,16 +574,22 @@ export class EclipseOpticalEffects {
         const fallback = Math.abs(cameraToMoon.z) < 0.9 ? Cartesian3.UNIT_Z : Cartesian3.UNIT_Y;
         Cartesian3.normalize(Cartesian3.cross(cameraToMoon, fallback, rotationAxis), rotationAxis);
       }
-      const baseDirection = rotateAroundAxis(cameraToMoon, rotationAxis, BAILEY_EDGE_OFFSET_DEG * DEG);
+      // Every bead centre lies on the same apparent lunar-limb circle as the
+      // diamond flash; azimuthal offsets only distribute them along that edge.
+      const baseDirection = rotateAroundAxis(cameraToMoon, rotationAxis, lunarLimbAngularRadius);
       const timeSeconds = performance.now() / 1000;
-      const beadWidth = Math.max(1, 2 * sunProxyRadius * 0.055);
+      const beadWidth = Math.max(1, 2 * moonProxyRadius * 0.035);
       for (let i = 0; i < this.beads.length; i += 1) {
         const beadDirection = rotateAroundAxis(baseDirection, cameraToMoon, BEAD_POSITION_ANGLES_DEG[i] * DEG);
         const flicker = 0.8 + 0.2 * Math.abs(Math.sin(timeSeconds * (10 + i * 2)));
         const alpha = clamp(beadCurve * flicker * 0.9, 0, 0.92);
         const bead = this.beads[i];
         bead.show = alpha > 0.001;
-        bead.position = pointOnProxySphere(input.cameraPositionEcef, beadDirection, input.visualDistanceM + 2_500);
+        bead.position = pointOnProxySphere(
+          input.cameraPositionEcef,
+          beadDirection,
+          contactLightPlaneDistanceM,
+        );
         bead.width = beadWidth;
         bead.height = beadWidth;
         bead.color = new Color(1, 0.96, 0.82, alpha);

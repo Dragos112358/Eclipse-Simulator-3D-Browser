@@ -59,6 +59,8 @@ function createSunBallCanvas(): HTMLCanvasElement {
   return canvas;
 }
 
+
+
 function createFallbackMoonCanvas(): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = DISC_SIZE;
@@ -370,6 +372,10 @@ export class CelestialDiscRenderer {
     // The Moon is a foreground silhouette only when it is actually closer to
     // the camera and its apparent disc intersects the apparent solar disc.
     const eclipsing = cameraMoonDistance < cameraSunDistance && coverage > 1e-10;
+    // Use the same physical apparent radii and separation as the overlap mask.
+    // A total eclipse means the complete solar disc is inside the lunar disc.
+    const totality = eclipsing && moonAngularRadius >= sunAngularRadius &&
+      separation + sunAngularRadius <= moonAngularRadius + 1e-10;
     const sunAngularDiameterDeg = sunAngularRadius * 360 / PI;
     const moonAngularDiameterDeg = moonAngularRadius * 360 / PI;
 
@@ -407,17 +413,27 @@ export class CelestialDiscRenderer {
       Math.abs(moonScreen!.x) <= viewportWidth * 0.5 + moonRadiusPixels &&
       Math.abs(moonScreen!.y) <= viewportHeight * 0.5 + moonRadiusPixels;
 
-    this.sunDisc.show = sunOnScreen; // CORONA_CAMERA_VISIBILITY_AND_LUMINANCE_MASK_V3_1
-    if (eclipsing && sunOnScreen && moonOnScreen && moonScreen && sunScreen) {
-      // Keep the physically phase-lit Moon texture. A separate transparent
-      // screen-space layer paints black only where Moon and Sun actually overlap.
-      if (this.sunDisc.image !== this.sunImageUrl) this.sunDisc.image = this.sunImageUrl;
-      if (this.moonDisc.image !== this.moonImageUrl) this.moonDisc.image = this.moonImageUrl;
-      this.moonDisc.show = true;
-      this.drawBlackEclipseOverlap(sunScreen, moonScreen, sunPixels, moonPixels);
+    this.sunDisc.show = sunOnScreen && !eclipsing; // ECLIPSE_SINGLE_SOLAR_DISC_COMPOSITOR_V33
+    if (eclipsing) {
+      // ECLIPSE_SINGLE_SOLAR_DISC_COMPOSITOR_V33
+      // Do not render either 3D disc while an eclipse is active. The screen-space
+      // compositor below draws the Sun itself and cuts out exactly the occulted
+      // Moon intersection. The lunar limb outside the Sun is never rendered.
+      this.sunDisc.show = false;
+      this.moonDisc.show = false;
+      if (sunOnScreen && moonOnScreen && moonScreen && sunScreen) {
+        if (this.sunDisc.image !== this.sunImageUrl) this.sunDisc.image = this.sunImageUrl;
+        if (this.moonDisc.image !== this.moonImageUrl) this.moonDisc.image = this.moonImageUrl;
+        this.drawBlackEclipseOverlap(sunScreen, moonScreen, sunPixels, moonPixels, totality);
+      } else {
+        // Do not retain stale pixels if either projected disc leaves the viewport.
+        this.clearTexturedEclipseMoon();
+      }
     } else {
       this.clearTexturedEclipseMoon();
+      if (this.sunDisc.image !== this.sunImageUrl) this.sunDisc.image = this.sunImageUrl;
       if (this.moonDisc.image !== this.moonImageUrl) this.moonDisc.image = this.moonImageUrl;
+      this.sunDisc.show = sunOnScreen;
       this.moonDisc.show = moonOnScreen;
     }
 
@@ -452,6 +468,7 @@ export class CelestialDiscRenderer {
     moonScreen: { x: number; y: number },
     sunDiameter: number,
     moonDiameter: number,
+    totality = false,
   ): void {
     const sceneCanvas = this.viewer.scene.canvas;
     const parent = sceneCanvas.parentElement;
@@ -540,16 +557,25 @@ export class CelestialDiscRenderer {
     const moonRadiusX = moonDiameter * scaleX * 0.5;
     const moonRadiusY = moonDiameter * scaleY * 0.5;
 
-    // Paint black only in (Sun disc) INTERSECTION (Moon disc).
-    // All pixels outside this intersection remain fully transparent.
+    // Compose the eclipse from ONE solar-disc layer. First paint the solar
+    // photosphere white inside its exact circle, then blacken the Moon overlap.
+    // The clipping circle guarantees that no lunar pixels outside the Sun can
+    // appear, even at very low scene brightness or when the Moon is larger.
     context.save();
     context.beginPath();
     context.ellipse(sunCenterX, sunCenterY, sunRadiusX, sunRadiusY, 0, 0, Math.PI * 2);
     context.clip();
-    context.beginPath();
-    context.ellipse(moonCenterX, moonCenterY, moonRadiusX, moonRadiusY, 0, 0, Math.PI * 2);
-    context.fillStyle = '#010205';
-    context.fill();
+    if (totality) {
+      context.fillStyle = '#010205';
+      context.fillRect(0, 0, cssWidth, cssHeight);
+    } else {
+      context.fillStyle = '#FFFFFF';
+      context.fillRect(0, 0, cssWidth, cssHeight);
+      context.beginPath();
+      context.ellipse(moonCenterX, moonCenterY, moonRadiusX, moonRadiusY, 0, 0, Math.PI * 2);
+      context.fillStyle = '#010205';
+      context.fill();
+    }
     context.restore();
   }
 
