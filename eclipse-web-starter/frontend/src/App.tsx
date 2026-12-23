@@ -320,6 +320,8 @@ const DRONE_BUILDING_COLLISION_INTERVAL_MS = 80;
 const DRONE_BUILDING_COLLISION_LOOKAHEAD_SECONDS = 0.12;
 const DRONE_BUILDING_COLLISION_CLEARANCE_M = 2.2;
 const DRONE_BUILDING_COLLISION_SAMPLE_WIDTH_M = 4.0;
+// Earth-cast shadow volumes extend behind the globe to the lunar-orbit region.
+const EARTH_SHADOW_CONE_LENGTH_M = 2_000_000_000;
 const DRONE_VIRTUAL_YAW_RATE_RAD_S = CesiumMath.toRadians(110); // Full deflection turns the aircraft at 110°/s.
 const GROUND_CAMERA_DISTANCE_M = 16;
 const GROUND_CAMERA_HEIGHT_M = 7;
@@ -1428,6 +1430,9 @@ export default function App() {
   const showUmbraConeRef = useRef(false);
   const showPenumbraConeRef = useRef(false);
   const showAntumbraConeRef = useRef(false);
+  // EARTH_UMBRA_PENUMBRA_OVERLAY_CONTROLS_V24
+  const showEarthUmbraConeRef = useRef(false);
+  const showEarthPenumbraConeRef = useRef(false);
   const showUmbraGroundProjectionRef = useRef(true);
   const showPenumbraGroundProjectionRef = useRef(false);
   const showAntumbraGroundProjectionRef = useRef(false);
@@ -1511,6 +1516,9 @@ export default function App() {
   const [showUmbraCone, setShowUmbraCone] = useState(false);
   const [showPenumbraCone, setShowPenumbraCone] = useState(false);
   const [showAntumbraCone, setShowAntumbraCone] = useState(false);
+  // Independent Earth-cast shadow volumes for lunar-eclipse visualization.
+  const [showEarthUmbraCone, setShowEarthUmbraCone] = useState(false);
+  const [showEarthPenumbraCone, setShowEarthPenumbraCone] = useState(false);
   const [showUmbraGroundProjection, setShowUmbraGroundProjection] = useState(true);
   const [showPenumbraGroundProjection, setShowPenumbraGroundProjection] = useState(false);
   const [showAntumbraGroundProjection, setShowAntumbraGroundProjection] = useState(false);
@@ -1861,6 +1869,12 @@ export default function App() {
   }, []);
 
   const setOpticsTargetState = useCallback((target: string) => {
+    // TOP_VIEW_NO_CELESTIAL_PICK_OR_TRACK_V26: Top View is map-only; do not
+    // allow a panel/dropdown action to re-enable a celestial camera lock.
+    if (cameraModeRef.current === 'overhead' && target !== 'Free (None)') {
+      setOpticsError('Celestial tracking is disabled in Top View. Switch to a drone camera perspective to select a target.');
+      return;
+    }
     const allowed = ['Free (None)', 'Sun', 'Moon', 'Mercury', 'Venus', 'Mars', 'Jupiter', 'Saturn', 'Uranus', 'Neptune'];
     if (!allowed.includes(target)) {
       setOpticsError('Only the Sun, Moon and eight planets are available.');
@@ -2667,6 +2681,20 @@ export default function App() {
     // Top view is a map-navigation mode, not a flight mode. Freeze any residual
     // inertia and discard held inputs so the globe/camera cannot drift under the map.
     if (nextMode === 'overhead') {
+      // TOP_VIEW_NO_CELESTIAL_PICK_OR_TRACK_V26
+      // A celestial lock belongs to drone observation, never to the map camera.
+      // Release it before the overhead camera becomes active so the preRender
+      // tracking pass cannot overwrite the top-down orientation on the next frame.
+      const wasFollowingCelestialTarget =
+        opticsModeRef.current || opticsTargetRef.current !== 'Free (None)';
+      if (wasFollowingCelestialTarget) {
+        restoreOpticsCamera();
+        setOpticsMessage('Celestial tracking released automatically when entering Top View.');
+      }
+      astronomicalTelemetryTargetRef.current = null;
+      setAstronomicalTelemetryBody(null);
+      setAstronomicalTelemetryStatus('TOP VIEW · CELESTIAL OBJECT SELECTION DISABLED');
+
       state.velocityEast = 0;
       state.velocityNorth = 0;
       state.velocityUp = 0;
@@ -2692,7 +2720,7 @@ export default function App() {
     setCameraPerspectivesOpen(false);
     const activeViewer = viewerRef.current;
     if (activeViewer && !activeViewer.isDestroyed()) activeViewer.scene.requestRender();
-  }, []);
+  }, [restoreOpticsCamera]);
 
   const toggleCameraMode = useCallback(() => {
     const next: CameraMode = cameraModeRef.current === 'ground' ? 'overhead' : 'ground';
@@ -3539,6 +3567,13 @@ export default function App() {
       // All input paths use one picker; duplicate Cesium/native events are coalesced.
       let lastCelestialPick: { name: string; at: number } | null = null;
       const selectAstronomicalBodyAt = (position: Cartesian2): boolean => {
+        // TOP_VIEW_NO_CELESTIAL_PICK_OR_TRACK_V26
+        // Shared by Cesium LEFT/RIGHT_CLICK and native browser click fallbacks.
+        if (cameraModeRef.current === 'overhead') {
+          // Consume a click on a celestial disc without selecting it. Returning
+          // true also prevents the same click falling through to a ground teleport.
+          return Boolean(pickAstronomicalBody(position));
+        }
         const name = pickAstronomicalBody(position);
         if (!name) return false;
         const now = performance.now();
@@ -4633,9 +4668,14 @@ export default function App() {
         const constellationArtVisible = constellationArtOverlayRef.current?.isVisible() ?? false;
         if (constellationArtVisible) current.scene.globe.depthTestAgainstTerrain = true;
         // STELLAR_SKY_FAR_PLANE_COMBINED_V2
+        const earthShadowFarPlane = cameraModeRef.current === 'overhead' &&
+          (showEarthUmbraConeRef.current || showEarthPenumbraConeRef.current)
+          ? overheadCameraHeightRef.current + EARTH_SHADOW_CONE_LENGTH_M + 25_000_000
+          : 0;
         const farPlane = Math.max(
           baseFarPlane,
           (showUmbraConeRef.current || showPenumbraConeRef.current) ? 450_000_000 : 0,
+          earthShadowFarPlane,
           skyGridVisible ? SKY_GRID_SHELL_RADIUS_M * 1.25 : 0,
           starFieldVisible ? STAR_FIELD_SHELL_RADIUS_M * 1.25 : 0,
           constellationArtVisible ? STAR_FIELD_SHELL_RADIUS_M * 1.25 : 0,
@@ -7110,6 +7150,43 @@ export default function App() {
           <div className="star-field-status" role="status">{starCatalogMessage}</div>
           <div className="solar-shadow-note">
             The catalogue is placed on a 100 million km Earth-centred celestial sphere. Star positions use J2000 RA/Dec precessed to the simulated date and local apparent sidereal time. Ground observers retain twilight fading; orbital cameras keep stars visible. Globe and World Terrain depth testing hide stars and constellation lines behind the Earth and terrain.
+          </div>
+
+          <div className="solar-shadow-section-title">EARTH SHADOW VOLUMES · LUNAR ECLIPSES</div>
+          <label className="solar-shadow-toggle">
+            <span className="solar-shadow-copy">
+              <strong>Earth Umbra Cone (3D)</strong>
+              <small>Earth's dark central shadow, extending away from the Sun; visible only in Top View.</small>
+            </span>
+            <input
+              type="checkbox"
+              checked={showEarthUmbraCone}
+              onChange={(event) => {
+                const enabled = event.target.checked;
+                showEarthUmbraConeRef.current = enabled;
+                setShowEarthUmbraCone(enabled);
+                solarEclipseShadowRef.current?.setEarthShadowConeVisibility(enabled, showEarthPenumbraConeRef.current);
+              }}
+            />
+          </label>
+          <label className="solar-shadow-toggle">
+            <span className="solar-shadow-copy">
+              <strong>Earth Penumbra Cone (3D)</strong>
+              <small>Earth's wider outer shadow, expanding away from the Sun; visible only in Top View.</small>
+            </span>
+            <input
+              type="checkbox"
+              checked={showEarthPenumbraCone}
+              onChange={(event) => {
+                const enabled = event.target.checked;
+                showEarthPenumbraConeRef.current = enabled;
+                setShowEarthPenumbraCone(enabled);
+                solarEclipseShadowRef.current?.setEarthShadowConeVisibility(showEarthUmbraConeRef.current, enabled);
+              }}
+            />
+          </label>
+          <div className="solar-shadow-note">
+            These are the Earth's own umbra and penumbra, calculated from the live DE441 Earth-to-Sun vector. They are separate from the Moon's solar-eclipse cones and are rendered only in Top View.
           </div>
 
           <div className="solar-shadow-section-title">SOLAR ECLIPSE SHADOW VOLUMES</div>

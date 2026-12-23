@@ -38,6 +38,10 @@ type ConeDefinition = {
   segments: number;
   clipToEarth: boolean;
   color: Color;
+  /** Scale the cross-section to the projected WGS84 silhouette ellipse. */
+  wgs84SilhouetteScale?: boolean;
+  /** Earth-shadow shells have no flat start cap. */
+  closeStartCap?: boolean;
 };
 
 // SOLAR_SHADOW_DISTINCT_UMBRA_PENUMBRA_ANTUMBRA_V1
@@ -55,6 +59,11 @@ const WGS84_B_M = 6_356_752.314245;
 const UNREAL_EARTH_CLIP_INSET_M = 10_500.0;
 const ANTUMBRA_EXTRA_BEYOND_EARTH_M = 5_000_000.0;
 const PENUMBRA_FAR_LENGTH_M = 400_000_000.0;
+const EARTH_SHADOW_CONE_LENGTH_M = 2_000_000_000.0;
+// Keep the shadow sidewall outside WGS84 so an interior camera sees one continuous shell.
+const EARTH_SHADOW_START_OFFSET_M = 250_000.0;
+const EARTH_SHADOW_REBUILD_INTERVAL_MS = 250.0;
+const EARTH_SHADOW_DIRECTION_EPSILON_RAD = 0.00002;
 // SOLAR_SHADOW_TEMPORAL_SMOOTHING_V2
 // Rebuild the fast 3D shells at 25 Hz. Terrain classification is much
 // heavier, so target 12.5 Hz while retaining the previous footprint
@@ -229,6 +238,16 @@ function clamp(value: number, minimum: number, maximum: number): number {
 
 function finiteCartesian(value: Cartesian3 | undefined): value is Cartesian3 {
   return Boolean(value) && Number.isFinite(value!.x) && Number.isFinite(value!.y) && Number.isFinite(value!.z);
+}
+
+// EARTH_SHADOW_INTERIOR_RENDER_FIX_V25
+// The orthographic silhouette of an oblate WGS84 ellipsoid is an ellipse in
+// the plane normal to the shadow axis. Return its radial scale relative to A.
+function wgs84ShadowSilhouetteScale(radial: Cartesian3): number {
+  const projectedRadiusSquared =
+    WGS84_A_M * WGS84_A_M * (radial.x * radial.x + radial.y * radial.y) +
+    WGS84_B_M * WGS84_B_M * radial.z * radial.z;
+  return Math.sqrt(Math.max(0, projectedRadiusSquared)) / WGS84_A_M;
 }
 
 function parseAppearanceColor(css: string, opacity: number, fallbackCss: string): Color {
@@ -424,15 +443,20 @@ function addConeGeometry(definition: ConeDefinition): ConeMeshData | null {
       right.y * Math.cos(angle) + up.y * Math.sin(angle),
       right.z * Math.cos(angle) + up.z * Math.sin(angle),
     );
+    const silhouetteScale = definition.wgs84SilhouetteScale
+      ? wgs84ShadowSilhouetteScale(radial)
+      : 1.0;
+    const localStartRadiusM = definition.startRadiusM * silhouetteScale;
+    const localEndRadiusM = definition.endRadiusM * silhouetteScale;
     const rayStart = new Cartesian3(
-      definition.start.x + radial.x * definition.startRadiusM,
-      definition.start.y + radial.y * definition.startRadiusM,
-      definition.start.z + radial.z * definition.startRadiusM,
+      definition.start.x + radial.x * localStartRadiusM,
+      definition.start.y + radial.y * localStartRadiusM,
+      definition.start.z + radial.z * localStartRadiusM,
     );
     const theoreticalEnd = new Cartesian3(
-      definition.end.x + radial.x * definition.endRadiusM,
-      definition.end.y + radial.y * definition.endRadiusM,
-      definition.end.z + radial.z * definition.endRadiusM,
+      definition.end.x + radial.x * localEndRadiusM,
+      definition.end.y + radial.y * localEndRadiusM,
+      definition.end.z + radial.z * localEndRadiusM,
     );
 
     let clippedEnd = Cartesian3.clone(theoreticalEnd, new Cartesian3());
@@ -475,10 +499,13 @@ function addConeGeometry(definition: ConeDefinition): ConeMeshData | null {
       const rayStart = generatorStarts[angularIndex];
       const rayEnd = generatorEnds[angularIndex];
       const radial = generatorRadials[angularIndex];
+      const localSlope = slope * (definition.wgs84SilhouetteScale
+        ? wgs84ShadowSilhouetteScale(radial)
+        : 1.0);
       const normal = new Cartesian3(
-        radial.x - axis.x * slope,
-        radial.y - axis.y * slope,
-        radial.z - axis.z * slope,
+        radial.x - axis.x * localSlope,
+        radial.y - axis.y * localSlope,
+        radial.z - axis.z * localSlope,
       );
       Cartesian3.normalize(normal, normal);
       ring.push({
@@ -561,19 +588,22 @@ function addConeGeometry(definition: ConeDefinition): ConeMeshData | null {
     }
   }
 
-  // Close the Moon-facing/apex end so the translucent cone reads as a volume,
-  // not as a loose ribbon. It is clipped with the same ellipsoid routine.
-  const capNormal = new Cartesian3(-axis.x, -axis.y, -axis.z);
-  const capCenter: ConeMeshVertex = {
-    position: Cartesian3.clone(definition.start, new Cartesian3()),
-    normal: capNormal,
-  };
-  const startRing = sideRings[0];
-  for (let angularIndex = 0; angularIndex < angularSegments; angularIndex += 1) {
-    const next = (angularIndex + 1) % angularSegments;
-    const a: ConeMeshVertex = { position: startRing[angularIndex].position, normal: capNormal };
-    const b: ConeMeshVertex = { position: startRing[next].position, normal: capNormal };
-    appendClippedTriangle(capCenter, a, b);
+  if (definition.closeStartCap !== false) {
+    // Close the Moon-facing/apex end for the existing solar-eclipse cones.
+    // Earth-shadow shells intentionally omit this disk: the camera may be
+    // inside the volume, and a clipped start cap creates radial wedge artifacts.
+    const capNormal = new Cartesian3(-axis.x, -axis.y, -axis.z);
+    const capCenter: ConeMeshVertex = {
+      position: Cartesian3.clone(definition.start, new Cartesian3()),
+      normal: capNormal,
+    };
+    const startRing = sideRings[0];
+    for (let angularIndex = 0; angularIndex < angularSegments; angularIndex += 1) {
+      const next = (angularIndex + 1) % angularSegments;
+      const a: ConeMeshVertex = { position: startRing[angularIndex].position, normal: capNormal };
+      const b: ConeMeshVertex = { position: startRing[next].position, normal: capNormal };
+      appendClippedTriangle(capCenter, a, b);
+    }
   }
 
   // Uint16 is sufficient for the fixed 128x20 tessellation after triangle
@@ -631,6 +661,12 @@ export class SolarEclipseShadowCones {
   private showUmbraCone = false;
   private showPenumbraCone = false;
   private showAntumbraCone = false;
+  // EARTH_UMBRA_PENUMBRA_GEOMETRY_V24 · independent from Moon-cast solar cones.
+  private showEarthUmbraCone = false;
+  private showEarthPenumbraCone = false;
+  private earthShadowPrimitives: Primitive[] = [];
+  private lastEarthShadowDirection: Cartesian3 | null = null;
+  private lastEarthShadowBuildAt = 0;
   private showUmbraGroundProjection = false;
   private showPenumbraGroundProjection = false;
   private showAntumbraGroundProjection = false;
@@ -682,14 +718,20 @@ export class SolarEclipseShadowCones {
     this.topViewEnabled = next;
     if (!next) {
       this.removeConePrimitives();
+      this.removeEarthShadowPrimitives();
       this.lastConeSun = null;
       this.lastConeMoon = null;
       this.lastConeBuildAt = 0;
+      this.lastEarthShadowDirection = null;
+      this.lastEarthShadowBuildAt = 0;
     }
     this.updateGroundProjectionStage();
     if (next && this.latestSun && this.latestMoon &&
         (this.showUmbraCone || this.showPenumbraCone || this.showAntumbraCone)) {
       this.rebuildCones();
+    }
+    if (next && this.latestSun && (this.showEarthUmbraCone || this.showEarthPenumbraCone)) {
+      this.rebuildEarthShadowCones();
     }
     if (!this.viewer.isDestroyed()) this.viewer.scene.requestRender();
   }
@@ -711,6 +753,24 @@ export class SolarEclipseShadowCones {
     if (!this.viewer.isDestroyed()) this.viewer.scene.requestRender();
   }
 
+  // Earth-centred shadow volumes are separate controls from the Moon-cast
+  // solar-eclipse cones. Their state is remembered outside Top View.
+  setEarthShadowConeVisibility(showUmbra: boolean, showPenumbra: boolean): void {
+    const nextUmbra = Boolean(showUmbra);
+    const nextPenumbra = Boolean(showPenumbra);
+    if (this.showEarthUmbraCone === nextUmbra && this.showEarthPenumbraCone === nextPenumbra) return;
+    this.showEarthUmbraCone = nextUmbra;
+    this.showEarthPenumbraCone = nextPenumbra;
+    if (!this.topViewEnabled || !this.latestSun || (!nextUmbra && !nextPenumbra)) {
+      this.removeEarthShadowPrimitives();
+      this.lastEarthShadowDirection = null;
+      this.lastEarthShadowBuildAt = 0;
+    } else {
+      this.rebuildEarthShadowCones();
+    }
+    if (!this.viewer.isDestroyed()) this.viewer.scene.requestRender();
+  }
+
   setAppearance(settings: SolarShadowAppearance): void {
     const nextUmbra = parseAppearanceColor(settings.umbraColor, settings.umbraOpacity, DEFAULT_UMBRA_CSS);
     const nextPenumbra = parseAppearanceColor(settings.penumbraColor, settings.penumbraOpacity, DEFAULT_PENUMBRA_CSS);
@@ -724,6 +784,9 @@ export class SolarEclipseShadowCones {
     // Ground-stage uniforms read these colour objects every rendered frame.
     // Only the comparatively small 3D cone meshes need rebuilding here.
     this.rebuildCones();
+    if (this.topViewEnabled && this.latestSun && (this.showEarthUmbraCone || this.showEarthPenumbraCone)) {
+      this.rebuildEarthShadowCones();
+    }
     if (!this.viewer.isDestroyed()) this.viewer.scene.requestRender();
   }
 
@@ -736,7 +799,8 @@ export class SolarEclipseShadowCones {
     if (this.viewer.isDestroyed()) return;
     const anyVisible = this.topViewEnabled && (
       this.showUmbraCone || this.showPenumbraCone || this.showAntumbraCone ||
-      this.showUmbraGroundProjection || this.showPenumbraGroundProjection || this.showAntumbraGroundProjection
+      this.showUmbraGroundProjection || this.showPenumbraGroundProjection || this.showAntumbraGroundProjection ||
+      this.showEarthUmbraCone || this.showEarthPenumbraCone
     );
 
     if (!finiteCartesian(sunEcef) || !finiteCartesian(moonEcef)) {
@@ -744,8 +808,12 @@ export class SolarEclipseShadowCones {
       this.latestMoon = null;
       this.updateGroundProjectionStage();
       this.removeConePrimitives();
+      this.removeEarthShadowPrimitives();
       this.lastConeSun = null;
       this.lastConeMoon = null;
+      this.lastConeBuildAt = 0;
+      this.lastEarthShadowDirection = null;
+      this.lastEarthShadowBuildAt = 0;
       return;
     }
 
@@ -758,6 +826,8 @@ export class SolarEclipseShadowCones {
     this.latestSunRadiusKm = Number.isFinite(sunRadiusKm) && sunRadiusKm > 0 ? sunRadiusKm : 695_700;
     this.latestMoonRadiusKm = Number.isFinite(moonRadiusKm) && moonRadiusKm > 0 ? moonRadiusKm : 1_737.4;
     this.updateGroundProjectionStage();
+    const now = performance.now();
+    this.updateEarthShadowConeMeshes(now);
 
     if (!anyVisible) return;
     if (!this.showUmbraCone && !this.showPenumbraCone && !this.showAntumbraCone) {
@@ -767,7 +837,6 @@ export class SolarEclipseShadowCones {
       return;
     }
 
-    const now = performance.now();
     const coneMoved = !this.lastConeSun || !this.lastConeMoon ||
       Cartesian3.distance(this.lastConeSun, this.latestSun) >= CONE_REBUILD_EPSILON_M ||
       Cartesian3.distance(this.lastConeMoon, this.latestMoon) >= CONE_REBUILD_EPSILON_M ||
@@ -788,6 +857,9 @@ export class SolarEclipseShadowCones {
 
   clear(): void {
     this.removeConePrimitives();
+    this.removeEarthShadowPrimitives();
+    this.lastEarthShadowDirection = null;
+    this.lastEarthShadowBuildAt = 0;
     this.latestSun = null;
     this.latestMoon = null;
     this.lastConeSun = null;
@@ -803,6 +875,115 @@ export class SolarEclipseShadowCones {
       this.viewer.scene.postProcessStages.remove(stage);
     }
     this.groundProjectionStage = null;
+  }
+
+  private updateEarthShadowConeMeshes(now: number): void {
+    const sunEcef = this.latestSun;
+    if (!this.topViewEnabled || !sunEcef ||
+        (!this.showEarthUmbraCone && !this.showEarthPenumbraCone)) {
+      if (this.earthShadowPrimitives.length > 0) this.removeEarthShadowPrimitives();
+      this.lastEarthShadowDirection = null;
+      this.lastEarthShadowBuildAt = 0;
+      return;
+    }
+
+    const direction = Cartesian3.normalize(sunEcef, new Cartesian3());
+    const angleChanged = !this.lastEarthShadowDirection ||
+      Math.acos(clamp(Cartesian3.dot(this.lastEarthShadowDirection, direction), -1, 1)) >= EARTH_SHADOW_DIRECTION_EPSILON_RAD;
+    if (this.earthShadowPrimitives.length === 0 ||
+        (angleChanged && now - this.lastEarthShadowBuildAt >= EARTH_SHADOW_REBUILD_INTERVAL_MS)) {
+      this.rebuildEarthShadowCones(now);
+    }
+  }
+
+  private rebuildEarthShadowCones(now = performance.now()): void {
+    this.removeEarthShadowPrimitives();
+    if (this.viewer.isDestroyed() || !this.topViewEnabled || !this.latestSun ||
+        (!this.showEarthUmbraCone && !this.showEarthPenumbraCone)) {
+      this.lastEarthShadowDirection = null;
+      this.lastEarthShadowBuildAt = 0;
+      return;
+    }
+
+    const sunEcef = this.latestSun;
+    if (!sunEcef) return;
+    const sunDistanceM = Cartesian3.magnitude(sunEcef);
+    const sunRadiusM = this.latestSunRadiusKm * 1000;
+    if (!Number.isFinite(sunDistanceM) || sunDistanceM <= 1 ||
+        !Number.isFinite(sunRadiusM) || sunRadiusM <= WGS84_A_M) {
+      this.lastEarthShadowDirection = null;
+      this.lastEarthShadowBuildAt = 0;
+      return;
+    }
+
+    // DE441 Earth-to-Sun vector points toward the Sun. Earth's shadow extends
+    // along the exact opposite ECEF direction from the geocentre.
+    const awayFromSun = Cartesian3.negate(
+      Cartesian3.normalize(sunEcef, new Cartesian3()),
+      new Cartesian3(),
+    );
+
+    // Build the outer penumbra first so the denser umbra is composited above it.
+    if (this.showEarthPenumbraCone && this.penumbraColor.alpha > 0) {
+      const endDistanceM = EARTH_SHADOW_CONE_LENGTH_M;
+      const penumbraSlope = (sunRadiusM + WGS84_A_M) / sunDistanceM;
+      const startDistanceM = EARTH_SHADOW_START_OFFSET_M;
+      const startRadiusM = WGS84_A_M + startDistanceM * penumbraSlope;
+      const endRadiusM = WGS84_A_M + endDistanceM * penumbraSlope;
+      const start = Cartesian3.multiplyByScalar(awayFromSun, startDistanceM, new Cartesian3());
+      const end = Cartesian3.multiplyByScalar(awayFromSun, endDistanceM, new Cartesian3());
+      this.addCone({
+        start,
+        end,
+        startRadiusM,
+        endRadiusM,
+        segments: 128,
+        // This shell starts outside the globe's projected silhouette; do not
+        // feed Earth-origin generators through the Moon-cone first-hit clipper.
+        clipToEarth: false,
+        color: this.penumbraColor,
+        wgs84SilhouetteScale: true,
+        closeStartCap: false,
+      }, this.earthShadowPrimitives);
+    }
+
+    if (this.showEarthUmbraCone && this.umbraColor.alpha > 0) {
+      // Similar triangles: the umbra narrows to a real apex behind Earth.
+      const umbraLengthM = (WGS84_A_M * sunDistanceM) / (sunRadiusM - WGS84_A_M);
+      if (Number.isFinite(umbraLengthM) && umbraLengthM > EARTH_SHADOW_START_OFFSET_M) {
+        const startDistanceM = EARTH_SHADOW_START_OFFSET_M;
+        const umbraSlope = (sunRadiusM - WGS84_A_M) / sunDistanceM;
+        const startRadiusM = WGS84_A_M - startDistanceM * umbraSlope;
+        const start = Cartesian3.multiplyByScalar(awayFromSun, startDistanceM, new Cartesian3());
+        const end = Cartesian3.multiplyByScalar(awayFromSun, umbraLengthM, new Cartesian3());
+        this.addCone({
+          start,
+          end,
+          startRadiusM,
+          endRadiusM: 0,
+          segments: 128,
+          clipToEarth: false,
+          color: this.umbraColor,
+          wgs84SilhouetteScale: true,
+          closeStartCap: false,
+        }, this.earthShadowPrimitives);
+      }
+    }
+
+    this.lastEarthShadowDirection = Cartesian3.normalize(sunEcef, new Cartesian3());
+    this.lastEarthShadowBuildAt = now;
+    this.viewer.scene.requestRender();
+  }
+
+  private removeEarthShadowPrimitives(): void {
+    if (this.viewer.isDestroyed()) {
+      this.earthShadowPrimitives = [];
+      return;
+    }
+    for (const primitive of this.earthShadowPrimitives) {
+      if (!primitive.isDestroyed()) this.viewer.scene.primitives.remove(primitive);
+    }
+    this.earthShadowPrimitives = [];
   }
 
   private rebuildCones(now = performance.now()): void {
@@ -907,7 +1088,7 @@ export class SolarEclipseShadowCones {
     this.viewer.scene.requestRender();
   }
 
-  private addCone(definition: ConeDefinition): void {
+  private addCone(definition: ConeDefinition, target: Primitive[] = this.conePrimitives): void {
     const mesh = addConeGeometry(definition);
     if (!mesh || this.viewer.isDestroyed()) return;
     const vertexCount = mesh.positions.length / 3;
@@ -956,7 +1137,7 @@ export class SolarEclipseShadowCones {
       releaseGeometryInstances: true,
     });
     this.viewer.scene.primitives.add(primitive);
-    this.conePrimitives.push(primitive);
+    target.push(primitive);
   }
 
   private removeConePrimitives(): void {
