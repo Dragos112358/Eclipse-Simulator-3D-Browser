@@ -1,6 +1,5 @@
 import {
   BillboardCollection,
-  Cartesian2,
   Cartesian3,
   Color,
   HorizontalOrigin,
@@ -42,9 +41,6 @@ const TOTALITY_SKY_FRAGMENT_SHADER = `
 uniform sampler2D colorTexture;
 uniform sampler2D depthTexture;
 uniform float eclipseBlend;
-uniform vec2 moonCenter;
-uniform float moonRadius;
-uniform float viewportAspect;
 in vec2 v_textureCoordinates;
 
 void main() {
@@ -80,21 +76,14 @@ void main() {
         );
     }
 
-    // Keep the black Moon disc out of the color grade, even if its proxy depth
-    // is extremely close to the far plane in a very wide Cesium frustum.
-    float moonMask = 0.0;
-    if (moonRadius > 0.000001) {
-        vec2 moonDelta = v_textureCoordinates - moonCenter;
-        moonDelta.x *= viewportAspect;
-        float moonDistance = length(moonDelta);
-        moonMask = 1.0 - smoothstep(moonRadius * 0.998, moonRadius * 1.002, moonDistance); // MOON_MASK_FEATHER_TIGHT_V1
-    }
-
+    // No lunar mask here: the Moon outside the Sun must be graded exactly like
+    // the surrounding sky, otherwise its whole disc shows up as a lighter circle.
+    // The black silhouette is drawn by the 2D overlay, above this stage.
     // Preserve bright stars, the corona and the remaining solar optical highlights.
     float luminance = dot(sourceColor.rgb, vec3(0.2126, 0.7152, 0.0722));
     float preserveHighlights = smoothstep(0.42, 0.84, luminance);
     float skyBlend = clamp(eclipseBlend * 0.96, 0.0, 0.96);
-    float amount = skyMask * (1.0 - moonMask) * skyBlend * (1.0 - 0.78 * preserveHighlights);
+    float amount = skyMask * skyBlend * (1.0 - 0.78 * preserveHighlights);
 
     out_FragColor = vec4(mix(sourceColor.rgb, duskColor, amount), sourceColor.a);
 }
@@ -285,9 +274,6 @@ export class EclipseOpticalEffects {
   private readonly originalSkyAtmosphere: { brightnessShift: number; hueShift: number; saturationShift: number } | null;
   private readonly originalAtmosphere: { brightnessShift: number; hueShift: number; saturationShift: number } | null;
   private readonly skyGradientStage: PostProcessStage;
-  private readonly skyMoonCenter = new Cartesian2(-2, -2);
-  private skyMoonRadius = 0;
-  private skyViewportAspect = 1;
   private skyAmbienceBlend = 0;
   private lastSkyAmbienceUpdateMs = 0;
 
@@ -299,9 +285,6 @@ export class EclipseOpticalEffects {
       fragmentShader: TOTALITY_SKY_FRAGMENT_SHADER,
       uniforms: {
         eclipseBlend: () => this.skyAmbienceBlend,
-        moonCenter: () => this.skyMoonCenter,
-        moonRadius: () => this.skyMoonRadius,
-        viewportAspect: () => this.skyViewportAspect,
       },
     });
     this.skyGradientStage = skyGradientStage;
@@ -351,31 +334,6 @@ export class EclipseOpticalEffects {
       verticalOrigin: VerticalOrigin.CENTER,
       show: false,
     }));
-  }
-
-  private updateSkyMoonMask(moonDirection: Cartesian3, moonAngularRadius: number): void {
-    const scene = this.viewer.scene;
-    const width = Math.max(1, scene.drawingBufferWidth);
-    const height = Math.max(1, scene.drawingBufferHeight);
-    this.skyViewportAspect = width / height;
-
-    const camera = scene.camera;
-    const forward = Cartesian3.normalize(Cartesian3.clone(camera.directionWC), new Cartesian3());
-    const depth = Cartesian3.dot(moonDirection, forward);
-    if (!(depth > 1e-8)) {
-      this.skyMoonCenter.x = -2;
-      this.skyMoonCenter.y = -2;
-      this.skyMoonRadius = 0;
-      return;
-    }
-
-    const right = Cartesian3.normalize(Cartesian3.clone(camera.rightWC), new Cartesian3());
-    const up = Cartesian3.normalize(Cartesian3.clone(camera.upWC), new Cartesian3());
-    const focal = focalLengthPixels(camera, this.viewer);
-    // Post-process UVs use a bottom-left origin, while screen Y increases downward.
-    this.skyMoonCenter.x = clamp(0.5 + focal * Cartesian3.dot(moonDirection, right) / (depth * width), -2, 3);
-    this.skyMoonCenter.y = clamp(0.5 + focal * Cartesian3.dot(moonDirection, up) / (depth * height), -2, 3);
-    this.skyMoonRadius = clamp(focal * Math.tan(moonAngularRadius) / height, 0, 1.5);
   }
 
   // Smoothly transition the daylight ambience through the eclipse and back.
@@ -471,7 +429,6 @@ export class EclipseOpticalEffects {
     const coverage = clamp(overlap / (PI * sunAngularRadius * sunAngularRadius), 0, 1);
     const totalityCapable = moonAngularRadius >= sunAngularRadius;
     const isTotality = totalityCapable && separation + sunAngularRadius <= moonAngularRadius + 1e-11;
-    this.updateSkyMoonMask(cameraToMoon, moonAngularRadius);
 
     // Update sky ambience for every valid ephemeris frame, not only near C2/C3.
     // This is essential: the outgoing fade must continue after optical effects hide.
@@ -611,9 +568,6 @@ export class EclipseOpticalEffects {
     if (this.destroyed) return;
     // Fade back to the original daylight ambience instead of restoring it in one frame.
     this.updateTotalitySkyAmbience(0);
-    this.skyMoonCenter.x = -2;
-    this.skyMoonCenter.y = -2;
-    this.skyMoonRadius = 0;
     this.hideOpticalBillboards();
     this.viewer.scene.requestRender();
   }

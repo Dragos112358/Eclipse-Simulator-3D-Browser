@@ -566,18 +566,19 @@ export class CelestialDiscRenderer {
     const moonRadiusX = moonDiameter * scaleX * 0.5;
     const moonRadiusY = moonDiameter * scaleY * 0.5;
 
-    // Compose the eclipse from ONE solar-disc layer. First paint the solar
-    // photosphere white inside its exact circle, then blacken the Moon overlap.
-    // The clipping circle guarantees that no lunar pixels outside the Sun can
-    // appear, even at very low scene brightness or when the Moon is larger.
     context.save();
-    context.beginPath();
-    context.ellipse(sunCenterX, sunCenterY, sunRadiusX, sunRadiusY, 0, 0, Math.PI * 2);
-    context.clip();
     if (totality) {
+      // Totality: the whole lunar disc is black, including the thin ring
+      // outside the Sun, so no sky shows between the silhouette and the corona.
+      context.beginPath();
+      context.ellipse(moonCenterX, moonCenterY, moonRadiusX, moonRadiusY, 0, 0, Math.PI * 2);
       context.fillStyle = '#010205';
-      context.fillRect(0, 0, cssWidth, cssHeight);
+      context.fill();
     } else {
+      // Partiality: clip to the Sun, so no lunar pixels appear outside it.
+      context.beginPath();
+      context.ellipse(sunCenterX, sunCenterY, sunRadiusX, sunRadiusY, 0, 0, Math.PI * 2);
+      context.clip();
       context.fillStyle = '#FFFFFF';
       context.fillRect(0, 0, cssWidth, cssHeight);
       context.beginPath();
