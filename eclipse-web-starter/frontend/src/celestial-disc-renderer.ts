@@ -419,6 +419,13 @@ export class CelestialDiscRenderer {
       // Do not render either 3D disc while an eclipse is active. The screen-space
       // compositor below draws the Sun itself and cuts out exactly the occulted
       // Moon intersection. The lunar limb outside the Sun is never rendered.
+      // ECLIPSE_HIDE_WHOLE_DISC_COLLECTION_V34
+      // Hide the complete Sun/Moon billboard primitive. Individual show=false
+      // flags alone allowed a residual Moon disc layer to leak through on some
+      // render paths. The screen-space compositor below is now the sole disc
+      // layer during an eclipse; the separate optical-corona collection is not
+      // part of this collection and remains available at true totality.
+      this.collection.show = false;
       this.sunDisc.show = false;
       this.moonDisc.show = false;
       if (sunOnScreen && moonOnScreen && moonScreen && sunScreen) {
@@ -430,6 +437,8 @@ export class CelestialDiscRenderer {
         this.clearTexturedEclipseMoon();
       }
     } else {
+      // Restore the Sun/Moon billboards as soon as the apparent discs no longer overlap.
+      this.collection.show = true;
       this.clearTexturedEclipseMoon();
       if (this.sunDisc.image !== this.sunImageUrl) this.sunDisc.image = this.sunImageUrl;
       if (this.moonDisc.image !== this.moonImageUrl) this.moonDisc.image = this.moonImageUrl;
@@ -597,6 +606,8 @@ export class CelestialDiscRenderer {
   hide(): void {
     this.clearTexturedEclipseMoon();
     if (this.destroyed) return;
+    // Reset collection visibility so a later valid update starts from a clean state.
+    this.collection.show = true;
     this.sunDisc.show = false;
     this.moonDisc.show = false;
     this.viewer.scene.requestRender();
@@ -605,6 +616,15 @@ export class CelestialDiscRenderer {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    // Remove the DOM compositor as well as the Cesium primitive. This prevents
+    // a stale eclipse frame from surviving a Viewer teardown/recreation.
+    this.clearTexturedEclipseMoon();
+    if (this.eclipseMoonOverlayCanvas?.parentElement) {
+      this.eclipseMoonOverlayCanvas.parentElement.removeChild(this.eclipseMoonOverlayCanvas);
+    }
+    this.eclipseMoonOverlayCanvas = null;
+    this.eclipseMoonOverlayContext = null;
+    this.eclipseMoonOverlayParent = null;
     if (!this.viewer.isDestroyed()) {
       this.viewer.scene.primitives.remove(this.collection);
     }
