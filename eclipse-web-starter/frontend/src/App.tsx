@@ -333,6 +333,31 @@ const GROUND_CAMERA_MAX_PITCH_DEG = 89;
 // inspection easier without translating the drone or changing optical FOV.
 const DRONE_LOOK_PITCH_SENSITIVITY = 0.0009;
 const DRONE_LOOK_YAW_SENSITIVITY = 0.00065;
+
+// FOV_MOUSE_LOOK_SENSITIVITY_V47
+// FOV still reduces sensitivity for narrow optical zooms. Starting at 45°,
+// smoothly add up to 35% extra response so wide views feel less sluggish.
+// At 90° and above, the multiplier over V46 is exactly 1.35.
+const DRONE_LOOK_REFERENCE_FOV_DEG = 90;
+const DRONE_LOOK_BOOST_START_FOV_DEG = 45;
+const DRONE_LOOK_WIDE_FOV_BOOST = 1.35;
+function getDroneLookFovScale(fovDegrees: number): number {
+  const safeFovDegrees = Number.isFinite(fovDegrees)
+    ? Math.min(135, Math.max(0.00001, fovDegrees))
+    : DRONE_LOOK_REFERENCE_FOV_DEG;
+  const currentHalfAngleTangent = Math.tan(safeFovDegrees * Math.PI / 360);
+  const referenceHalfAngleTangent = Math.tan(DRONE_LOOK_REFERENCE_FOV_DEG * Math.PI / 360);
+  const fovScale = currentHalfAngleTangent / referenceHalfAngleTangent;
+  const boostProgress = Math.min(1, Math.max(0,
+    (safeFovDegrees - DRONE_LOOK_BOOST_START_FOV_DEG) /
+    (DRONE_LOOK_REFERENCE_FOV_DEG - DRONE_LOOK_BOOST_START_FOV_DEG),
+  ));
+  // Smoothstep avoids a sensitivity jump at the 45° and 90° transition points.
+  const smoothBoost = boostProgress * boostProgress * (3 - 2 * boostProgress);
+  const wideFovBoost = 1 + (DRONE_LOOK_WIDE_FOV_BOOST - 1) * smoothBoost;
+  const scale = fovScale * wideFovBoost;
+  return Number.isFinite(scale) && scale >= 0 ? scale : 1;
+}
 const OVERHEAD_MAP_MAX_METRES_PER_PIXEL = 1_000;
 const DRONE_LOOK_PITCH_MIN_RAD = -1.35;
 const DRONE_LOOK_PITCH_MAX_RAD = 1.76;
@@ -3419,10 +3444,9 @@ export default function App() {
             overheadCameraHeightRef.current + observerHeightAboveGround,
           );
           const rawMetresPerPixel = (2 * cameraHeight * Math.tan(verticalFov / 2)) / canvasHeight;
-          // Keep the existing zoom-dependent, capped and smooth mapping, but
-          // increase map-pan travel by 3x. The cap is applied before the factor,
-          // so the high-zoom safety limit is preserved proportionally.
-          const metresPerPixel = Math.min(rawMetresPerPixel, OVERHEAD_MAP_MAX_METRES_PER_PIXEL) * 3;
+          // Keep the correct FOV/height-based ground footprint, with a modest
+          // 35% user-facing pan boost so Top View does not feel sluggish.
+          const metresPerPixel = Math.min(rawMetresPerPixel, OVERHEAD_MAP_MAX_METRES_PER_PIXEL) * 1.35;
 
           // Dragging the map right moves the observer west; dragging down moves
           // the observer north. Use a geodesic step so large zoom levels and
@@ -3810,6 +3834,11 @@ export default function App() {
         const previous = lastDroneFrameTimestamp ?? timestamp;
         const elapsedSeconds = Math.max(0, (timestamp - previous) / 1000);
         const dt = clamp(elapsedSeconds, 0, 0.05);
+        const lookFrustum = current.camera.frustum;
+        const lookFovDegrees = 'fov' in lookFrustum && typeof lookFrustum.fov === 'number'
+          ? CesiumMath.toDegrees(lookFrustum.fov)
+          : opticsFovRef.current;
+        const lookFovScale = getDroneLookFovScale(lookFovDegrees);
         lastDroneFrameTimestamp = timestamp;
 
         if (dt > 0) {
@@ -3876,9 +3905,9 @@ export default function App() {
             state.velocityUp = Cartesian3.dot(earthFixedInertialVelocity, up);
             const orbitalTrackHeading = Math.atan2(state.velocityEast, state.velocityNorth);
             if (dronePointerRef.current.active) {
-              orbitalMotion.lookYawOffsetRad += dronePointerRef.current.dx * DRONE_LOOK_YAW_SENSITIVITY * mouseSensitivityRef.current;
+              orbitalMotion.lookYawOffsetRad += dronePointerRef.current.dx * DRONE_LOOK_YAW_SENSITIVITY * lookFovScale * mouseSensitivityRef.current;
               orbitalMotion.lookPitchRad = clamp(
-                orbitalMotion.lookPitchRad - dronePointerRef.current.dy * DRONE_LOOK_PITCH_SENSITIVITY * mouseSensitivityRef.current,
+                orbitalMotion.lookPitchRad - dronePointerRef.current.dy * DRONE_LOOK_PITCH_SENSITIVITY * lookFovScale * mouseSensitivityRef.current,
                 CesiumMath.toRadians(-89),
                 CesiumMath.toRadians(89),
               );
@@ -4117,8 +4146,8 @@ export default function App() {
           state.altitude = droneReferenceElevationRef.current + droneAltitudeOffsetRef.current;
 
           if (dronePointerRef.current.active) {
-            state.heading = (state.heading + dronePointerRef.current.dx * DRONE_LOOK_YAW_SENSITIVITY * mouseSensitivityRef.current) % (Math.PI * 2);
-            state.pitch = clamp(state.pitch - dronePointerRef.current.dy * DRONE_LOOK_PITCH_SENSITIVITY * mouseSensitivityRef.current, DRONE_LOOK_PITCH_MIN_RAD, DRONE_LOOK_PITCH_MAX_RAD);
+            state.heading = (state.heading + dronePointerRef.current.dx * DRONE_LOOK_YAW_SENSITIVITY * lookFovScale * mouseSensitivityRef.current) % (Math.PI * 2);
+            state.pitch = clamp(state.pitch - dronePointerRef.current.dy * DRONE_LOOK_PITCH_SENSITIVITY * lookFovScale * mouseSensitivityRef.current, DRONE_LOOK_PITCH_MIN_RAD, DRONE_LOOK_PITCH_MAX_RAD);
             dronePointerRef.current.dx = 0;
             dronePointerRef.current.dy = 0;
           }

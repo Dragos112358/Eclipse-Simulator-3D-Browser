@@ -1095,13 +1095,6 @@ The browser edition is not a replacement for the Unreal application. It explores
 ---
 
 ## 🙏 Credits
-
-### Development
-
-- **Developer:** Dragos-Eduard-Gabriel Boncan.
-- **Thesis supervisors:** Assoc. Prof. Victor-Iosif Asavei, PhD; Lect. Florin-Catalin Tudose, PhD.
-- **Scientific coordinator:** Astronomer Catalin Beldea.
-
 ### Software and scientific infrastructure
 
 - [CesiumJS](https://cesium.com/platform/cesiumjs/) and [Cesium ion](https://ion.cesium.com/) for the web globe, terrain and imagery infrastructure.
