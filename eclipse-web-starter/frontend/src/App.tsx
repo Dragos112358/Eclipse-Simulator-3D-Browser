@@ -37,7 +37,7 @@ import {
   Viewer,
   type ImageryLayer,
 } from 'cesium';
-import { calculateCelestialPositions, calculateLocal, calculatePath, type CelestialBodyPosition, type EclipseResult } from './api';
+import { calculateCelestialPositions, calculateLocal, calculatePath, reverseGeocodeLocation, type CelestialBodyPosition, type EclipseResult } from './api';
 import { SolarEclipseShadowCones } from './solar-eclipse-cones';
 import { EclipseOpticalEffects, SOLAR_PROXY_DEPTH_OFFSET_M } from './eclipse-optical-effects';
 import { CelestialDiscRenderer } from './celestial-disc-renderer';
@@ -1611,6 +1611,100 @@ export default function App() {
     latitude: simulatorSettings.startLatitude,
     longitude: simulatorSettings.startLongitude,
   });
+
+  // HUD_REVERSE_GEOCODING_V1
+  // Resolve a human-readable locality only after meaningful movement. The
+  // 15-second interval keeps requests below four per minute per active client.
+  const [hudLocationName, setHudLocationName] = useState('LOCATING…');
+  const hudReverseGeocodeRef = useRef<{
+    latestLatitude: number;
+    latestLongitude: number;
+    requestedLatitude: number;
+    requestedLongitude: number;
+    requestedAt: number;
+    requestId: number;
+    pending: boolean;
+    timer: number | null;
+    controller: AbortController | null;
+  }>({
+    latestLatitude: Number.NaN,
+    latestLongitude: Number.NaN,
+    requestedLatitude: Number.NaN,
+    requestedLongitude: Number.NaN,
+    requestedAt: 0,
+    requestId: 0,
+    pending: false,
+    timer: null,
+    controller: null,
+  });
+
+  useEffect(() => {
+    const tracker = hudReverseGeocodeRef.current;
+    const latitude = droneTelemetry.latitude;
+    const longitude = droneTelemetry.longitude;
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return;
+
+    // Keep the latest position while a throttled lookup is waiting to run.
+    tracker.latestLatitude = latitude;
+    tracker.latestLongitude = longitude;
+    if (tracker.pending || tracker.timer !== null) return;
+
+    let delayMs = 0;
+    if (tracker.requestedAt > 0) {
+      const radians = Math.PI / 180;
+      const lat1 = tracker.requestedLatitude * radians;
+      const lat2 = latitude * radians;
+      const dLat = (latitude - tracker.requestedLatitude) * radians;
+      const dLon = (longitude - tracker.requestedLongitude) * radians;
+      const haversine = Math.sin(dLat / 2) ** 2 +
+        Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
+      const movedMeters = 6371008.8 * 2 * Math.atan2(
+        Math.sqrt(haversine),
+        Math.sqrt(Math.max(0, 1 - haversine)),
+      );
+      // Do not repeatedly query while hovering inside the same neighbourhood.
+      if (movedMeters < 500) return;
+      delayMs = Math.max(0, 15_000 - (Date.now() - tracker.requestedAt));
+    }
+
+    tracker.timer = window.setTimeout(() => {
+      tracker.timer = null;
+      if (tracker.pending) return;
+      const requestLatitude = tracker.latestLatitude;
+      const requestLongitude = tracker.latestLongitude;
+      tracker.pending = true;
+      tracker.requestedAt = Date.now();
+      tracker.requestedLatitude = requestLatitude;
+      tracker.requestedLongitude = requestLongitude;
+      const requestId = ++tracker.requestId;
+      const controller = new AbortController();
+      tracker.controller = controller;
+
+      void reverseGeocodeLocation(requestLatitude, requestLongitude, controller.signal)
+        .then((result) => {
+          if (controller.signal.aborted || tracker.requestId !== requestId) return;
+          setHudLocationName(result.found && result.label ? result.label : 'LOCATION UNAVAILABLE');
+        })
+        .catch((lookupError: unknown) => {
+          if (controller.signal.aborted || tracker.requestId !== requestId) return;
+          console.warn('[HUD] Reverse geocoding failed:', lookupError);
+          setHudLocationName('LOCATION UNAVAILABLE');
+        })
+        .finally(() => {
+          if (tracker.requestId === requestId) {
+            tracker.pending = false;
+            tracker.controller = null;
+          }
+        });
+    }, delayMs);
+  }, [droneTelemetry.latitude, droneTelemetry.longitude]);
+
+  useEffect(() => () => {
+    const tracker = hudReverseGeocodeRef.current;
+    if (tracker.timer !== null) window.clearTimeout(tracker.timer);
+    tracker.controller?.abort();
+    tracker.requestId += 1;
+  }, []);
 
   const [result, setResult] = useState<EclipseResult | null>(null);
   // ECLIPSE_PATH_MAP_V1
@@ -6844,7 +6938,8 @@ export default function App() {
         <div className="hud-grid">
           <div><span>FPS</span><strong>{hudFps > 0 ? hudFps : '—'}</strong></div>
           <div><span>CAMERA FOV</span><strong>{opticsFov.toFixed(2)}°</strong></div>
-          <div><span>ENGINE POWER</span><strong>NOT MODELLED</strong></div>
+          {/* HUD_LOCATION_IN_SYSTEM_NAVIGATION_V43 */}
+          <div><span>LOCATION</span><strong style={{ whiteSpace: 'normal', lineHeight: 1.25 }}>{hudLocationName}</strong></div>
           <div><span>HEADING</span><strong>{String(droneTelemetry.heading).padStart(3, '0')}° {headingCardinal}</strong></div>
           <div><span>VERTICAL SPEED</span><strong>{droneTelemetry.verticalSpeed > 0.05 ? `+${droneTelemetry.verticalSpeed.toFixed(1)} m/s` : droneTelemetry.verticalSpeed < -0.05 ? `${droneTelemetry.verticalSpeed.toFixed(1)} m/s` : '0.0 m/s'}</strong></div>
           <div><span>CAMERA MODE</span><strong>{cameraMode === 'ground' ? 'FOLLOW' : cameraMode === 'overhead' ? 'SATELLITE' : cameraMode === 'orbit' ? 'CINEMATIC' : cameraMode.toUpperCase()}</strong></div>
@@ -6855,7 +6950,7 @@ export default function App() {
           <div><span>ABS ALT · WGS84</span><strong>{droneTelemetry.absoluteAltitude.toFixed(1)} m</strong></div>
           <div><span>LATITUDE</span><strong>{formatCoordinate(droneTelemetry.latitude, true)}</strong></div>
           <div><span>LONGITUDE</span><strong>{formatCoordinate(droneTelemetry.longitude)}</strong></div>
-          <div className="hud-wide"><span>OBSERVER LOCATION</span><strong>{formatCoordinate(droneTelemetry.latitude, true)} · {formatCoordinate(droneTelemetry.longitude)}</strong></div>
+
         </div>
         <div className="hud-section-title">ASTRONOMICAL TELEMETRY · DE441</div>
         <div className="hud-grid">
@@ -6867,7 +6962,7 @@ export default function App() {
         <div className="hud-eclipse-status">
           <span>OBSERVER TIME REFERENCE</span>
           <strong>LOCAL MEAN SOLAR TIME · UTC OFFSET {Math.round(droneTelemetry.longitude * 240 / 60)} MIN</strong>
-          <small>Altitude is WGS84 ellipsoid height, not orthometric MSL. Engine power is not simulated by the current web flight model.</small>
+          <small>Altitude is WGS84 ellipsoid height, not orthometric MSL.</small>
         </div>
       </aside>}
 

@@ -118,6 +118,27 @@ export async function searchLocationCities(query: string, signal?: AbortSignal):
   if (!response.ok) throw new Error(body.detail || `City search failed (${response.status})`);
   return body as LocationSearchResponse;
 }
+export type ReverseGeocodeResponse = {
+  found: boolean;
+  label: string | null;
+  attribution: string;
+};
+
+export async function reverseGeocodeLocation(
+  latitude: number,
+  longitude: number,
+  signal?: AbortSignal,
+): Promise<ReverseGeocodeResponse> {
+  const params = new URLSearchParams({
+    latitude: latitude.toFixed(5),
+    longitude: longitude.toFixed(5),
+  });
+  const response = await fetch(`${API_BASE}/api/v1/location/reverse?${params.toString()}`, { signal });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.detail || `Reverse geocoding failed (${response.status})`);
+  return body as ReverseGeocodeResponse;
+}
+
 export type CelestialPositionsRequest = {
   year: number;
   month: number;

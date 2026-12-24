@@ -18,12 +18,96 @@ from .engine import EngineNotReady, engine
 from .celestial import calculate_celestial_positions
 from .catalog import EclipseCatalog, get_catalog_directory
 from .city_visibility import CityVisibilityUnavailable, CityVisibilityService
+from geopy.extra.rate_limiter import RateLimiter
+from geopy.geocoders import Nominatim
 from .settings import get_settings
 
 settings = get_settings()
 STATIC_DIR = Path(os.getenv("ECLIPSE_FRONTEND_DIR", "./static")).expanduser().resolve()
 catalog = EclipseCatalog(get_catalog_directory())
 city_visibility = CityVisibilityService(calculation_lock=engine._lock)
+
+# HUD_REVERSE_GEOCODING_V1
+# Use a single application-identified client, cache rounded coordinates and
+# stay far below the public Nominatim rate limit. Set ECLIPSE_NOMINATIM_DOMAIN
+# to switch to another compatible Nominatim instance without a code change.
+_reverse_geolocator = Nominatim(
+    domain=os.getenv("ECLIPSE_NOMINATIM_DOMAIN", "nominatim.openstreetmap.org"),
+    user_agent=(
+        "Eclipse-Simulator-3D-Browser/1.0 "
+        "(https://github.com/Dragos112358/Eclipse-Simulator-3D-Browser)"
+    ),
+    timeout=6,
+)
+_reverse_geocode_limited = RateLimiter(
+    _reverse_geolocator.reverse,
+    min_delay_seconds=15.0,
+    max_retries=1,
+    error_wait_seconds=15.0,
+    swallow_exceptions=True,
+    return_value_on_exception=None,
+)
+
+
+@lru_cache(maxsize=4096)
+def _reverse_location_cached(latitude: float, longitude: float) -> dict[str, object]:
+    """Return a neighbourhood/city/country label for a rounded WGS84 point."""
+    location = _reverse_geocode_limited(
+        (latitude, longitude),
+        exactly_one=True,
+        language="en",
+        addressdetails=True,
+        zoom=16,
+    )
+    if location is None:
+        return {
+            "found": False,
+            "label": None,
+            "attribution": "© OpenStreetMap contributors",
+        }
+
+    address = location.raw.get("address") or {}
+
+    def first_value(*keys: str) -> str | None:
+        for key in keys:
+            value = address.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        return None
+
+    neighbourhood = first_value("neighbourhood", "suburb", "quarter", "borough", "city_district")
+    settlement = first_value("city", "town", "village", "municipality", "hamlet", "locality")
+    region = first_value("county", "state_district", "state", "region")
+    country = first_value("country")
+
+    parts: list[str] = []
+    if neighbourhood and settlement and neighbourhood.casefold() != settlement.casefold():
+        parts.extend((neighbourhood, settlement))
+    elif settlement:
+        parts.append(settlement)
+    elif neighbourhood:
+        parts.append(neighbourhood)
+    elif region:
+        parts.append(region)
+
+    if region and len(parts) == 1 and region.casefold() != parts[0].casefold() and not country:
+        parts.append(region)
+    if country and all(country.casefold() != part.casefold() for part in parts):
+        parts.append(country)
+
+    if not parts:
+        display_name = getattr(location, "address", "")
+        if display_name:
+            parts = [part.strip() for part in display_name.split(",")[-3:] if part.strip()]
+
+    label = ", ".join(parts) if parts else None
+    return {
+        "found": bool(label),
+        "label": label,
+        "attribution": "© OpenStreetMap contributors",
+    }
+
+
 
 
 class EclipseRequest(BaseModel):
@@ -323,6 +407,23 @@ def search_location_cities(
         "query": q,
         "total": len(matches),
         "results": [item[3] for item in matches[:limit]],
+    }
+
+
+@app.get("/api/v1/location/reverse")
+def reverse_geocode_location(
+    latitude: float = Query(ge=-90, le=90),
+    longitude: float = Query(ge=-180, le=180),
+):
+    """Resolve a coarse observer position to its neighbourhood/city/country."""
+    # About 100 m of coordinate precision is enough for a neighbourhood label
+    # and avoids sending unnecessarily precise observer coordinates upstream.
+    rounded_latitude = round(latitude, 3)
+    rounded_longitude = round(longitude, 3)
+    return {
+        "latitude": rounded_latitude,
+        "longitude": rounded_longitude,
+        **_reverse_location_cached(rounded_latitude, rounded_longitude),
     }
 
 
