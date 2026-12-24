@@ -590,7 +590,7 @@ function formatCoordinate(value: number, latitude = false): string {
   return `${Math.abs(value).toFixed(5)}° ${suffix}`;
 }
 
-type LiveSolarDiscTelemetry = { coveragePercent: number; status: string };
+type LiveSolarDiscTelemetry = { coveragePercent: number; magnitudePercent: number; status: string };
 
 function calculateLiveSolarDiscTelemetry(
   bodies: Partial<Record<string, CelestialBodyPosition>>,
@@ -631,13 +631,22 @@ function calculateLiveSolarDiscTelemetry(
       moonRadius * moonRadius * Math.acos(moonTerm) - 0.5 * Math.sqrt(radicand);
   }
   const coveragePercent = clamp((overlapArea / (Math.PI * sunRadius * sunRadius)) * 100, 0, 100);
+
+  // Match backend/app/engine.py and the catalog's Local Mag. exactly:
+  // magnitude = (lunar radius + solar radius - centre separation) / (2 * solar radius).
+  // This is a diameter-based eclipse magnitude, not area obscuration, so it can
+  // exceed 100% during totality. Keep coveragePercent separately capped at 100%.
+  const magnitudePercent = Math.max(
+    0,
+    ((moonRadius + sunRadius - separation) / (2 * sunRadius)) * 100,
+  );
   let status = 'NO ECLIPSE';
   if (coveragePercent > 0.0001) {
     if (separation + sunRadius <= moonRadius) status = 'TOTAL ECLIPSE';
     else if (separation + moonRadius <= sunRadius) status = 'ANNULAR ECLIPSE';
     else status = 'PARTIAL ECLIPSE';
   }
-  return { coveragePercent, status };
+  return { coveragePercent, magnitudePercent, status };
 }
 
 type JulianCalendarParts = {
@@ -6852,7 +6861,7 @@ export default function App() {
         <div className="hud-grid">
           <div><span>SUN DISTANCE</span><strong>{typeof hudSunDistanceKm === 'number' ? formatAstronomicalDistance(hudSunDistanceKm) : '—'}</strong></div>
           <div><span>MOON DISTANCE</span><strong>{typeof hudMoonDistanceKm === 'number' ? formatAstronomicalDistance(hudMoonDistanceKm) : '—'}</strong></div>
-          <div><span>SUN COVERAGE</span><strong>{hudSolarDisc ? `${hudSolarDisc.coveragePercent.toFixed(4)}%` : '—'}</strong></div>
+          <div><span>ECLIPSE MAGNITUDE</span><strong>{hudSolarDisc ? `${hudSolarDisc.magnitudePercent.toFixed(4)}%` : '—'}</strong></div>
           <div><span>ECLIPSE STATUS</span><strong>{hudSolarDisc?.status ?? 'WAITING FOR DE441'}</strong></div>
         </div>
         <div className="hud-eclipse-status">
