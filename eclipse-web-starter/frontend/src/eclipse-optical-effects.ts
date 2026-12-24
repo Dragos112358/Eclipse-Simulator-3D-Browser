@@ -28,6 +28,8 @@ const BEAD_POSITION_ANGLES_DEG = [10, -5, 22, -23, 32, -31] as const;
 const DIAMOND_START_COVERAGE = 0.997;   // 99.7%, matching the supplied Unreal logic.
 const BEADS_START_COVERAGE = 0.99925;   // 99.925%, matching the supplied Unreal logic.
 const OPTICAL_EFFECTS_END_COVERAGE = 0.99999;
+// ECLIPSE_CONTACT_LIGHTS_SCREEN_SPACE_V37
+// ECLIPSE_CONTACT_LIGHTS_UNMASKED_V38
 // ECLIPSE_CONTACT_LIGHTS_ON_LUNAR_LIMB_V27
 // The outer coronal streamers extend to 1.85 apparent solar radii.
 const CORONA_TEXTURE_URL = "/textures/eclipse-corona-unreal-mask-v3.png"; // CORONA_CAMERA_VISIBILITY_AND_LUMINANCE_MASK_V3_1
@@ -231,6 +233,127 @@ function focalLengthPixels(camera: Camera, viewer: Viewer): number {
   return height / (2 * Math.tan(verticalFov * 0.5));
 }
 
+function projectDirectionToOverlay(
+  direction: Cartesian3,
+  camera: Camera,
+  viewer: Viewer,
+  cssWidth: number,
+  cssHeight: number,
+): { x: number; y: number } | null {
+  const forward = Cartesian3.normalize(Cartesian3.clone(camera.directionWC), new Cartesian3());
+  const depth = Cartesian3.dot(direction, forward);
+  if (!(depth > 1e-8)) return null;
+
+  const right = Cartesian3.normalize(Cartesian3.clone(camera.rightWC), new Cartesian3());
+  const up = Cartesian3.normalize(Cartesian3.clone(camera.upWC), new Cartesian3());
+  const focal = focalLengthPixels(camera, viewer);
+  const bufferWidth = Math.max(1, viewer.scene.drawingBufferWidth);
+  const bufferHeight = Math.max(1, viewer.scene.drawingBufferHeight);
+  return {
+    x: cssWidth * 0.5 + focal * Cartesian3.dot(direction, right) / depth * (cssWidth / bufferWidth),
+    y: cssHeight * 0.5 - focal * Cartesian3.dot(direction, up) / depth * (cssHeight / bufferHeight),
+  };
+}
+
+function drawDiamondContactFlash(
+  context: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  lunarRadius: number,
+  intensity: number,
+): void {
+  if (!(lunarRadius > 0) || !(intensity > 0)) return;
+  const size = Math.max(lunarRadius, 100);
+  const outer = size * 0.4;
+  context.save();
+  context.globalCompositeOperation = 'lighter';
+  context.globalAlpha = clamp(intensity, 0, 1);
+
+  const halo = context.createRadialGradient(x, y, 0, x, y, outer);
+  halo.addColorStop(0, 'rgba(255,255,255,1)');
+  halo.addColorStop(0.055, 'rgba(255,255,250,0.98)');
+  halo.addColorStop(0.16, 'rgba(255,246,220,0.82)');
+  halo.addColorStop(0.36, 'rgba(255,222,166,0.34)');
+  halo.addColorStop(0.68, 'rgba(255,190,126,0.10)');
+  halo.addColorStop(1, 'rgba(255,174,112,0)');
+  context.fillStyle = halo;
+  context.fillRect(x - outer, y - outer, outer * 2, outer * 2);
+
+  // Four long diffraction rays and four shorter diagonal rays make the flash
+  // read as a brilliant point source rather than a tiny decorative star.
+  const rayLength = size * 0.7;
+  const rayWidth = Math.max(1.5, size * 0.012);
+  for (let i = 0; i < 8; i += 1) {
+    const angle = i * Math.PI / 4;
+    const principal = i % 2 === 0;
+    const length = principal ? rayLength : size * 0.3;
+    const dx = Math.cos(angle) * length;
+    const dy = Math.sin(angle) * length;
+    const gradient = context.createLinearGradient(x - dx, y - dy, x + dx, y + dy);
+    gradient.addColorStop(0, 'rgba(255,242,205,0)');
+    gradient.addColorStop(0.39, principal ? 'rgba(255,255,250,0.10)' : 'rgba(255,245,220,0.04)');
+    gradient.addColorStop(0.5, principal ? 'rgba(255,255,255,0.98)' : 'rgba(255,250,232,0.58)');
+    gradient.addColorStop(0.61, principal ? 'rgba(255,255,250,0.12)' : 'rgba(255,245,220,0.04)');
+    gradient.addColorStop(1, 'rgba(255,242,205,0)');
+    context.beginPath();
+    context.moveTo(x - dx, y - dy);
+    context.lineTo(x + dx, y + dy);
+    context.strokeStyle = gradient;
+    context.lineWidth = principal ? rayWidth : Math.max(0.8, rayWidth * 0.55);
+    context.lineCap = 'round';
+    context.stroke();
+  }
+
+  const coreRadius = Math.max(3, size * 0.035);
+  const core = context.createRadialGradient(x, y, 0, x, y, coreRadius * 2.5);
+  core.addColorStop(0, 'rgba(255,255,255,1)');
+  core.addColorStop(0.22, 'rgba(255,255,255,1)');
+  core.addColorStop(0.58, 'rgba(255,253,239,0.92)');
+  core.addColorStop(1, 'rgba(255,231,184,0)');
+  context.fillStyle = core;
+  context.beginPath();
+  context.arc(x, y, coreRadius * 2.5, 0, Math.PI * 2);
+  context.fill();
+  context.restore();
+}
+
+function drawBaileyContactBead(
+  context: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  lunarRadius: number,
+  intensity: number,
+  index: number,
+): void {
+  if (!(lunarRadius > 0) || !(intensity > 0)) return;
+  const size = Math.max(lunarRadius, 100);
+  // Keep the six beads individually readable rather than merging into one glow.
+  const glowRadius = size * (0.075 + (index % 2) * 0.008);
+  const coreRadius = Math.max(2.5, size * (0.022 + (index % 3) * 0.002));
+  context.save();
+  context.globalCompositeOperation = 'lighter';
+  context.globalAlpha = clamp(intensity, 0, 1);
+
+  const glow = context.createRadialGradient(x, y, 0, x, y, glowRadius);
+  glow.addColorStop(0, 'rgba(255,255,255,1)');
+  glow.addColorStop(0.12, 'rgba(255,255,252,0.98)');
+  glow.addColorStop(0.34, 'rgba(255,245,218,0.78)');
+  glow.addColorStop(0.62, 'rgba(255,215,164,0.28)');
+  glow.addColorStop(1, 'rgba(255,188,120,0)');
+  context.fillStyle = glow;
+  context.fillRect(x - glowRadius, y - glowRadius, glowRadius * 2, glowRadius * 2);
+
+  const core = context.createRadialGradient(x, y, 0, x, y, coreRadius * 1.8);
+  core.addColorStop(0, 'rgba(255,255,255,1)');
+  core.addColorStop(0.46, 'rgba(255,255,250,1)');
+  core.addColorStop(1, 'rgba(255,236,198,0)');
+  context.fillStyle = core;
+  context.beginPath();
+  context.arc(x, y, coreRadius * 1.8, 0, Math.PI * 2);
+  context.fill();
+  context.restore();
+}
+
 /**
  * True only when the angular disc is in front of the active Cesium camera and
  * at least part of it intersects the actual drawing buffer. This prevents a
@@ -270,6 +393,9 @@ export class EclipseOpticalEffects {
   private readonly corona: EclipseBillboard;
   private readonly diamond: EclipseBillboard;
   private readonly beads: EclipseBillboard[];
+  private contactOverlayCanvas: HTMLCanvasElement | null = null;
+  private contactOverlayContext: CanvasRenderingContext2D | null = null;
+  private contactOverlayParent: HTMLElement | null = null;
   private destroyed = false;
   private readonly originalSkyAtmosphere: { brightnessShift: number; hueShift: number; saturationShift: number } | null;
   private readonly originalAtmosphere: { brightnessShift: number; hueShift: number; saturationShift: number } | null;
@@ -489,79 +615,171 @@ export class EclipseOpticalEffects {
       this.corona.show = false;
     }
 
-    // Reproduce the supplied Unreal thresholds exactly: diamond flash from
-    // 99.700% to 99.925%; six Bailey beads from 99.925% to 99.999%.
-    const showDiamond = coverage >= DIAMOND_START_COVERAGE && coverage < BEADS_START_COVERAGE && !isTotality;
-    if (showDiamond) {
-      const alphaT = clamp((coverage - DIAMOND_START_COVERAGE) /
-        (BEADS_START_COVERAGE - DIAMOND_START_COVERAGE), 0, 1);
-      const pulse = Math.sin(alphaT * PI);
-      const rotationAxis = Cartesian3.cross(cameraToMoon, cameraToSun, new Cartesian3());
-      if (Cartesian3.magnitudeSquared(rotationAxis) > 1e-20) Cartesian3.normalize(rotationAxis, rotationAxis);
-      else {
-        const fallback = Math.abs(cameraToMoon.z) < 0.9 ? Cartesian3.UNIT_Z : Cartesian3.UNIT_Y;
-        Cartesian3.normalize(Cartesian3.cross(cameraToMoon, fallback, rotationAxis), rotationAxis);
-      }
-      // The white core is centred exactly on the apparent lunar limb toward the Sun.
-      // Its smaller 10%-of-disc-diameter sprite is then naturally cut by the black
-      // foreground Moon overlap, leaving a compact contact flash attached to the edge.
-      const diamondDirection = rotateAroundAxis(cameraToMoon, rotationAxis, lunarLimbAngularRadius);
-      this.diamond.show = pulse > 0.001;
-      this.diamond.position = pointOnProxySphere(
-        input.cameraPositionEcef,
-        diamondDirection,
-        contactLightPlaneDistanceM,
-      );
-      this.diamond.width = Math.max(1, 2 * moonProxyRadius * 0.10);
-      this.diamond.height = this.diamond.width;
-      this.diamond.color = new Color(1, 0.99, 0.92, clamp(pulse * 0.92, 0, 0.92));
-      this.diamond.scale = 0.86 + pulse * 0.24;
-    } else {
-      this.diamond.show = false;
-    }
-
-    const showBeads = coverage >= BEADS_START_COVERAGE && coverage <= OPTICAL_EFFECTS_END_COVERAGE && !isTotality;
-    if (showBeads) {
-      const beadT = clamp((coverage - BEADS_START_COVERAGE) /
-        (OPTICAL_EFFECTS_END_COVERAGE - BEADS_START_COVERAGE), 0, 1);
-      const beadCurve = Math.sin(beadT * PI);
-      const rotationAxis = Cartesian3.cross(cameraToMoon, cameraToSun, new Cartesian3());
-      if (Cartesian3.magnitudeSquared(rotationAxis) > 1e-20) Cartesian3.normalize(rotationAxis, rotationAxis);
-      else {
-        const fallback = Math.abs(cameraToMoon.z) < 0.9 ? Cartesian3.UNIT_Z : Cartesian3.UNIT_Y;
-        Cartesian3.normalize(Cartesian3.cross(cameraToMoon, fallback, rotationAxis), rotationAxis);
-      }
-      // Every bead centre lies on the same apparent lunar-limb circle as the
-      // diamond flash; azimuthal offsets only distribute them along that edge.
-      const baseDirection = rotateAroundAxis(cameraToMoon, rotationAxis, lunarLimbAngularRadius);
-      const timeSeconds = performance.now() / 1000;
-      const beadWidth = Math.max(1, 2 * moonProxyRadius * 0.035);
-      for (let i = 0; i < this.beads.length; i += 1) {
-        const beadDirection = rotateAroundAxis(baseDirection, cameraToMoon, BEAD_POSITION_ANGLES_DEG[i] * DEG);
-        const flicker = 0.8 + 0.2 * Math.abs(Math.sin(timeSeconds * (10 + i * 2)));
-        const alpha = clamp(beadCurve * flicker * 0.9, 0, 0.92);
-        const bead = this.beads[i];
-        bead.show = alpha > 0.001;
-        bead.position = pointOnProxySphere(
-          input.cameraPositionEcef,
-          beadDirection,
-          contactLightPlaneDistanceM,
-        );
-        bead.width = beadWidth;
-        bead.height = beadWidth;
-        bead.color = new Color(1, 0.96, 0.82, alpha);
-      }
-    } else {
-      for (const bead of this.beads) bead.show = false;
-    }
-
+    // ECLIPSE_CONTACT_LIGHTS_SCREEN_SPACE_V37
+    // Keep the 3D contact billboards hidden: the V33+ solar/lunar compositor
+    // is an opaque DOM layer. Screen-space lights are drawn above it instead.
+    this.diamond.show = false;
+    for (const bead of this.beads) bead.show = false;
+    this.drawContactLightsOverlay(
+      cameraToSun,
+      cameraToMoon,
+      sunAngularRadius,
+      moonAngularRadius,
+      coverage,
+      isTotality,
+    );
     this.viewer.scene.requestRender();
+  }
+
+  private drawContactLightsOverlay(
+    cameraToSun: Cartesian3,
+    cameraToMoon: Cartesian3,
+    sunAngularRadius: number,
+    moonAngularRadius: number,
+    coverage: number,
+    isTotality: boolean,
+  ): void {
+    const diamondEndCoverage = 0.99945;
+    const showDiamond = !isTotality && coverage >= DIAMOND_START_COVERAGE && coverage < diamondEndCoverage;
+    const showBeads = !isTotality && coverage >= BEADS_START_COVERAGE && coverage <= OPTICAL_EFFECTS_END_COVERAGE;
+    if (!showDiamond && !showBeads) {
+      this.clearContactLightsOverlay();
+      return;
+    }
+
+    const sceneCanvas = this.viewer.scene.canvas;
+    const parent = sceneCanvas.parentElement;
+    if (!parent) {
+      this.clearContactLightsOverlay();
+      return;
+    }
+
+    if (!this.contactOverlayCanvas) {
+      const overlay = document.createElement('canvas');
+      overlay.setAttribute('aria-hidden', 'true');
+      overlay.style.position = 'absolute';
+      overlay.style.pointerEvents = 'none';
+      overlay.style.zIndex = '4';
+      overlay.style.mixBlendMode = 'screen';
+      overlay.style.display = 'none';
+      this.contactOverlayCanvas = overlay;
+      this.contactOverlayContext = overlay.getContext('2d');
+    }
+    const overlay = this.contactOverlayCanvas;
+    const context = this.contactOverlayContext;
+    if (!context) {
+      this.clearContactLightsOverlay();
+      return;
+    }
+
+    if (this.contactOverlayParent !== parent) {
+      if (overlay.parentElement) overlay.parentElement.removeChild(overlay);
+      if (window.getComputedStyle(parent).position === 'static') parent.style.position = 'relative';
+      parent.appendChild(overlay);
+      this.contactOverlayParent = parent;
+    }
+
+    const canvasRect = sceneCanvas.getBoundingClientRect();
+    const parentRect = parent.getBoundingClientRect();
+    const cssWidth = sceneCanvas.clientWidth || sceneCanvas.width;
+    const cssHeight = sceneCanvas.clientHeight || sceneCanvas.height;
+    if (!(cssWidth > 0 && cssHeight > 0)) {
+      this.clearContactLightsOverlay();
+      return;
+    }
+
+    const pixelRatio = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+    const backingWidth = Math.max(1, Math.round(cssWidth * pixelRatio));
+    const backingHeight = Math.max(1, Math.round(cssHeight * pixelRatio));
+    if (overlay.width !== backingWidth || overlay.height !== backingHeight) {
+      overlay.width = backingWidth;
+      overlay.height = backingHeight;
+    }
+    overlay.style.left = `${canvasRect.left - parentRect.left}px`;
+    overlay.style.top = `${canvasRect.top - parentRect.top}px`;
+    overlay.style.width = `${cssWidth}px`;
+    overlay.style.height = `${cssHeight}px`;
+    overlay.style.display = 'block';
+
+    context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+    context.clearRect(0, 0, cssWidth, cssHeight);
+
+    const camera = this.viewer.scene.camera;
+    const bufferWidth = Math.max(1, this.viewer.scene.drawingBufferWidth);
+    const bufferHeight = Math.max(1, this.viewer.scene.drawingBufferHeight);
+    const scaleX = cssWidth / bufferWidth;
+    const scaleY = cssHeight / bufferHeight;
+    const focal = focalLengthPixels(camera, this.viewer);
+    const moonRadiusX = focal * Math.tan(moonAngularRadius) * scaleX;
+    const moonRadiusY = focal * Math.tan(moonAngularRadius) * scaleY;
+    const lunarRadius = Math.max(1, Math.min(moonRadiusX, moonRadiusY));
+
+    const rotationAxis = Cartesian3.cross(cameraToMoon, cameraToSun, new Cartesian3());
+    if (Cartesian3.magnitudeSquared(rotationAxis) > 1e-20) {
+      Cartesian3.normalize(rotationAxis, rotationAxis);
+    } else {
+      const fallback = Math.abs(cameraToMoon.z) < 0.9 ? Cartesian3.UNIT_Z : Cartesian3.UNIT_Y;
+      Cartesian3.normalize(Cartesian3.cross(cameraToMoon, fallback, rotationAxis), rotationAxis);
+    }
+
+    if (showDiamond) {
+      const diamondT = clamp(
+        (coverage - DIAMOND_START_COVERAGE) / (diamondEndCoverage - DIAMOND_START_COVERAGE),
+        0,
+        1,
+      );
+      // A bright floor prevents the flash from vanishing at the exact moment
+      // the user enters the contact interval; the beads overlap the fade-out.
+      const diamondIntensity = 0.96 * (0.78 + 0.22 * Math.sin(diamondT * PI));
+      const diamondDirection = rotateAroundAxis(cameraToMoon, rotationAxis, moonAngularRadius);
+      const diamondPoint = projectDirectionToOverlay(diamondDirection, camera, this.viewer, cssWidth, cssHeight);
+      if (diamondPoint) {
+        drawDiamondContactFlash(context, diamondPoint.x, diamondPoint.y, lunarRadius, diamondIntensity);
+      }
+    }
+
+    if (showBeads) {
+      const beadT = clamp(
+        (coverage - BEADS_START_COVERAGE) / (OPTICAL_EFFECTS_END_COVERAGE - BEADS_START_COVERAGE),
+        0,
+        1,
+      );
+      const beadIntensity = 0.98 * (0.76 + 0.24 * Math.sin(beadT * PI));
+      const baseDirection = rotateAroundAxis(cameraToMoon, rotationAxis, moonAngularRadius);
+      for (let i = 0; i < BEAD_POSITION_ANGLES_DEG.length; i += 1) {
+        const beadDirection = rotateAroundAxis(
+          baseDirection,
+          cameraToMoon,
+          BEAD_POSITION_ANGLES_DEG[i] * DEG,
+        );
+        const beadPoint = projectDirectionToOverlay(beadDirection, camera, this.viewer, cssWidth, cssHeight);
+        if (beadPoint) {
+          drawBaileyContactBead(context, beadPoint.x, beadPoint.y, lunarRadius, beadIntensity, i);
+        }
+      }
+    }
+
+    // Do NOT clip these lights to the thin remaining solar crescent.
+    // At C2/C3 that crescent can be only a few pixels wide; destination-in
+    // followed by destination-out would erase almost the entire flash/beads.
+    // The light sources are deliberately allowed to bloom a little over the
+    // black lunar limb, matching the optical flare in real eclipse photographs.
+    context.globalCompositeOperation = 'source-over';
+  }
+
+  private clearContactLightsOverlay(): void {
+    if (this.contactOverlayContext && this.contactOverlayCanvas) {
+      this.contactOverlayContext.setTransform(1, 0, 0, 1, 0, 0);
+      this.contactOverlayContext.clearRect(0, 0, this.contactOverlayCanvas.width, this.contactOverlayCanvas.height);
+    }
+    if (this.contactOverlayCanvas) this.contactOverlayCanvas.style.display = 'none';
   }
 
   private hideOpticalBillboards(): void {
     this.corona.show = false;
     this.diamond.show = false;
     for (const bead of this.beads) bead.show = false;
+    this.clearContactLightsOverlay();
   }
 
   hide(): void {
@@ -576,6 +794,13 @@ export class EclipseOpticalEffects {
     if (this.destroyed) return;
     this.restoreTotalitySkyAmbience();
     this.destroyed = true;
+    this.clearContactLightsOverlay();
+    if (this.contactOverlayCanvas?.parentElement) {
+      this.contactOverlayCanvas.parentElement.removeChild(this.contactOverlayCanvas);
+    }
+    this.contactOverlayCanvas = null;
+    this.contactOverlayContext = null;
+    this.contactOverlayParent = null;
     if (!this.viewer.isDestroyed()) {
       this.viewer.scene.postProcessStages.remove(this.skyGradientStage);
       this.viewer.scene.primitives.remove(this.collection);
