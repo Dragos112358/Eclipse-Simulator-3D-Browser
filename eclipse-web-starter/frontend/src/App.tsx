@@ -2965,14 +2965,16 @@ export default function App() {
     // Keep physical KeyboardEvent.code values so multiple held keys are tracked
     // independently. This also distinguishes left/right Shift and avoids relying
     // on browser key-repeat events to keep a key logically pressed.
+    // DRONE_KEYBOARD_YAW_ZX_V51: Z = yaw left, X = yaw right.
     const controlByCode: Record<string, string> = {
       KeyW: 'w', KeyA: 'a', KeyS: 's', KeyD: 'd',
-      KeyQ: 'q', KeyE: 'e', ShiftLeft: 'shift', ShiftRight: 'shift',
+      KeyQ: 'q', KeyE: 'e', KeyZ: 'z', KeyX: 'x',
+      ShiftLeft: 'shift', ShiftRight: 'shift',
     };
     const getStoredControlKey = (event: KeyboardEvent): string | null => {
       if (controlByCode[event.code]) return event.code;
       const fallback = event.key.toLowerCase();
-      return ['w', 'a', 's', 'd', 'q', 'e', 'shift'].includes(fallback) ? fallback : null;
+      return ['w', 'a', 's', 'd', 'q', 'e', 'z', 'x', 'shift'].includes(fallback) ? fallback : null;
     };
     const clearFlightKeys = () => { keys.clear(); };
     let onKeyDown: ((event: KeyboardEvent) => void) | null = null;
@@ -2991,9 +2993,96 @@ export default function App() {
     let onCelestialPreRender: (() => void) | null = null;
     let lastDroneFrameTimestamp: number | null = null;
     let lastBuildingCollisionCheckAt = 0;
+    // LOCAL_AGL_GROUND_TRACKING_V48: keep the sampled ground tied to its coordinates.
+    let localGroundSample: {
+      latitude: number;
+      longitude: number;
+      heightM: number;
+      source: 'google-photorealistic-3d-tiles' | 'cesium-world-terrain';
+    } | null = null;
+    let localGroundSampleInFlight = false;
+    let lastLocalGroundSampleAt = 0;
+    let lastPhotorealisticGroundAttemptAt = 0;
     let onSceneRenderError: ((scene: unknown, error: unknown) => void) | null = null;
 
     const activeViewer = () => !cancelled && viewer && !viewer.isDestroyed() ? viewer : null;
+    // LOCAL_AGL_GROUND_TRACKING_V48
+    // Google Photorealistic 3D Tiles are the surface the user actually sees.
+    // Prefer sampling that mesh when available; fall back to the independent
+    // Cesium World Terrain provider if the 3D Tiles surface is not sampleable.
+    const horizontalDistanceMeters = (lat1: number, lon1: number, lat2: number, lon2: number) => {
+      const meanLatitude = CesiumMath.toRadians((lat1 + lat2) / 2);
+      const northMeters = CesiumMath.toRadians(lat2 - lat1) * Ellipsoid.WGS84.maximumRadius;
+      const eastMeters = CesiumMath.toRadians(wrapLongitude(lon2 - lon1)) *
+        Ellipsoid.WGS84.maximumRadius * Math.max(0.01, Math.cos(meanLatitude));
+      return Math.hypot(northMeters, eastMeters);
+    };
+
+    const sampleVisibleGroundHeight = async (
+      targetViewer: Viewer,
+      provider: CesiumTerrainProvider,
+      longitude: number,
+      latitude: number,
+    ): Promise<{
+      latitude: number;
+      longitude: number;
+      heightM: number;
+      source: 'google-photorealistic-3d-tiles' | 'cesium-world-terrain';
+    }> => {
+      if (photorealisticTileset && !photorealisticTileset.isDestroyed() && targetViewer.scene.sampleHeightSupported) {
+        const excludedObjects: object[] = [];
+        // Sample only the Google photorealistic mesh, not UI markers, the drone,
+        // eclipse primitives, stars, or other application geometry.
+        for (let index = 0; index < targetViewer.scene.primitives.length; index += 1) {
+          const primitive = targetViewer.scene.primitives.get(index);
+          if (primitive && primitive !== photorealisticTileset) excludedObjects.push(primitive);
+        }
+        for (const entity of targetViewer.entities.values) excludedObjects.push(entity);
+        const positions = [Cartographic.fromDegrees(longitude, latitude, 0)];
+        try {
+          const sampled = await targetViewer.scene.sampleHeightMostDetailed(
+            positions,
+            excludedObjects,
+            DRONE_BUILDING_COLLISION_SAMPLE_WIDTH_M,
+          );
+          const height = sampled[0]?.height;
+          if (typeof height === 'number' && Number.isFinite(height)) {
+            return {
+              latitude,
+              longitude,
+              heightM: height,
+              source: 'google-photorealistic-3d-tiles',
+            };
+          }
+        } catch (sampleError) {
+          console.debug('[Drone] Google 3D surface sampling unavailable; falling back to Cesium World Terrain.', sampleError);
+        }
+      }
+
+      const height = await sampleGroundHeightWithRetry(provider, longitude, latitude);
+      return {
+        latitude,
+        longitude,
+        heightM: height,
+        source: 'cesium-world-terrain',
+      };
+    };
+
+    const localAglMetersAt = (latitude: number, longitude: number, absoluteAltitude: number): number => {
+      if (!localGroundSample) return droneAltitudeOffsetRef.current;
+      const sampleDistance = horizontalDistanceMeters(
+        latitude,
+        longitude,
+        localGroundSample.latitude,
+        localGroundSample.longitude,
+      );
+      // Do not present an old terrain sample as the current AGL after a long move.
+      if (sampleDistance > 120) return droneAltitudeOffsetRef.current;
+      return absoluteAltitude - localGroundSample.heightM;
+    };
+
+    const currentLocalAglMeters = (state: DroneState): number =>
+      localAglMetersAt(state.latitude, state.longitude, state.altitude);
     const startupSettings = simulatorSettingsRef.current;
     const runtimeIonToken = (startupSettings.cesiumIonToken || CESIUM_ION_TOKEN).trim();
     const showFallbackImagery = (reason?: string) => {
@@ -3444,9 +3533,16 @@ export default function App() {
             overheadCameraHeightRef.current + observerHeightAboveGround,
           );
           const rawMetresPerPixel = (2 * cameraHeight * Math.tan(verticalFov / 2)) / canvasHeight;
-          // Keep the correct FOV/height-based ground footprint, with a modest
-          // 35% user-facing pan boost so Top View does not feel sluggish.
-          const metresPerPixel = Math.min(rawMetresPerPixel, OVERHEAD_MAP_MAX_METRES_PER_PIXEL) * 1.35;
+          // TOP_VIEW_ADAPTIVE_PAN_ZOOM_V49
+          // The old fixed 1,000 m/px cap made panning feel almost frozen at wide views.
+          // Keep the true FOV/height ground scale, with a viewport-aware safety cap:
+          // dragging across the longer screen dimension can move the globe by up to ~180°.
+          const mapPanViewportSize = Math.max(1, currentViewer.canvas.clientWidth, canvasHeight);
+          const mapPanMaxMetresPerPixel = Math.max(
+            OVERHEAD_MAP_MAX_METRES_PER_PIXEL,
+            (Ellipsoid.WGS84.maximumRadius * Math.PI) / (mapPanViewportSize * 1.35),
+          );
+          const metresPerPixel = Math.min(rawMetresPerPixel, mapPanMaxMetresPerPixel) * 1.35;
 
           // Dragging the map right moves the observer west; dragging down moves
           // the observer north. Use a geodesic step so large zoom levels and
@@ -3533,10 +3629,17 @@ export default function App() {
               const ticket = ++teleportRequestId;
               const retainedOffset = Math.max(
                 DRONE_START_REFERENCE_OFFSET_M,
-                clamp(droneAltitudeOffsetRef.current, DRONE_MIN_REFERENCE_OFFSET_M, DRONE_MAX_REFERENCE_OFFSET_M),
+                clamp(localAglMetersAt(overheadPanRef.current.startLatitude, overheadPanRef.current.startLongitude, state.altitude), DRONE_MIN_REFERENCE_OFFSET_M, DRONE_MAX_REFERENCE_OFFSET_M),
               );
               setMapNotice('Updating observer altitude from detailed terrain…');
-              void sampleGroundHeightWithRetry(provider, targetLongitude!, targetLatitude!).then((groundHeight) => {
+              const panViewer = activeViewer();
+              if (!panViewer) {
+                restorePanStart();
+                return;
+              }
+              void sampleVisibleGroundHeight(panViewer, provider, targetLongitude!, targetLatitude!).then((groundSample) => {
+                const groundHeight = groundSample.heightM;
+                localGroundSample = groundSample;
                 const liveState = droneStateRef.current;
                 if (ticket !== teleportRequestId || !activeViewer() || !liveState ||
                     Math.abs(liveState.longitude - targetLongitude!) > 1e-8 ||
@@ -3748,10 +3851,12 @@ export default function App() {
         const ticket = ++teleportRequestId;
         const retainedReferenceOffset = Math.max(
           DRONE_START_REFERENCE_OFFSET_M,
-          clamp(droneAltitudeOffsetRef.current, DRONE_MIN_REFERENCE_OFFSET_M, DRONE_MAX_REFERENCE_OFFSET_M),
+          clamp(currentLocalAglMeters(state), DRONE_MIN_REFERENCE_OFFSET_M, DRONE_MAX_REFERENCE_OFFSET_M),
         );
         setMapNotice(`Sampling detailed terrain elevation at ${lat.toFixed(5)}°, ${lon.toFixed(5)}°…`);
-        void sampleGroundHeightWithRetry(provider, lon, lat).then((groundHeight) => {
+        void sampleVisibleGroundHeight(current, provider, lon, lat).then((groundSample) => {
+          const groundHeight = groundSample.heightM;
+          localGroundSample = groundSample;
           const liveState = droneStateRef.current;
           if (ticket !== teleportRequestId || !activeViewer() || !liveState) return;
           cameraAnchorTransformRef.current = null;
@@ -3955,9 +4060,15 @@ export default function App() {
           const vertical = flightControlsEnabled
             ? clamp(Number(isDown('KeyE', 'e')) - Number(isDown('KeyQ', 'q')) - joystick.rightY, -1, 1)
             : 0;
-          // The right stick's horizontal axis yaws the aircraft; positive is right/clockwise.
-          if (flightControlsEnabled && Math.abs(joystick.rightX) > 0.001) {
-            state.heading = ((state.heading + joystick.rightX * DRONE_VIRTUAL_YAW_RATE_RAD_S * dt) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+          // The right stick and keyboard Z/X yaw the aircraft; positive is right/clockwise.
+          // X rotates right; Z rotates left. Holding a key gives a steady 110°/s turn.
+          // Keyboard yaw is flight-only and is disabled in Top View by flightControlsEnabled.
+          const keyboardYaw = Number(isDown('KeyX', 'x')) - Number(isDown('KeyZ', 'z'));
+          const yawInput = flightControlsEnabled
+            ? clamp(joystick.rightX + keyboardYaw, -1, 1)
+            : 0;
+          if (Math.abs(yawInput) > 0.001) {
+            state.heading = ((state.heading + yawInput * DRONE_VIRTUAL_YAW_RATE_RAD_S * dt) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
           }
           const boost = flightControlsEnabled && (isDown('ShiftLeft', 'shift') || isDown('ShiftRight', 'shift')) ? 2 : 1;
 
@@ -4512,12 +4623,59 @@ export default function App() {
           Cartesian3.normalize(current.camera.up, current.camera.up);
           Cartesian3.cross(current.camera.direction, current.camera.up, current.camera.right);
           Cartesian3.normalize(current.camera.right, current.camera.right);
+          // Refresh terrain only when the drone has moved meaningfully, or once
+          // when Google Photorealistic Tiles become available. This is asynchronous
+          // and never feeds back into the physical flight altitude.
+          const aglTerrainProvider = terrainProviderRef.current;
+          if (aglTerrainProvider && !orbitalMotion && cameraModeRef.current !== 'overhead' &&
+              !localGroundSampleInFlight && timestamp - lastLocalGroundSampleAt >= 800) {
+            const distanceFromSample = localGroundSample
+              ? horizontalDistanceMeters(state.latitude, state.longitude, localGroundSample.latitude, localGroundSample.longitude)
+              : Number.POSITIVE_INFINITY;
+            const photorealisticReady = Boolean(
+              photorealisticTileset && !photorealisticTileset.isDestroyed() && current.scene.sampleHeightSupported,
+            );
+            const needsPhotorealisticRefresh = photorealisticReady &&
+              localGroundSample?.source !== 'google-photorealistic-3d-tiles' &&
+              timestamp - lastPhotorealisticGroundAttemptAt >= 5000;
+            const needsPositionRefresh = !localGroundSample || distanceFromSample >= 30;
+            if (needsPositionRefresh || needsPhotorealisticRefresh) {
+              localGroundSampleInFlight = true;
+              lastLocalGroundSampleAt = timestamp;
+              if (needsPhotorealisticRefresh) lastPhotorealisticGroundAttemptAt = timestamp;
+              const requestedLatitude = state.latitude;
+              const requestedLongitude = state.longitude;
+              void sampleVisibleGroundHeight(current, aglTerrainProvider, requestedLongitude, requestedLatitude)
+                .then((groundSample) => {
+                  const liveState = droneStateRef.current;
+                  if (!liveState || activeViewer() !== current) return;
+                  const movedDuringSample = horizontalDistanceMeters(
+                    requestedLatitude,
+                    requestedLongitude,
+                    liveState.latitude,
+                    liveState.longitude,
+                  );
+                  // Discard stale asynchronous results after fast movement.
+                  if (movedDuringSample > 120) return;
+                  localGroundSample = groundSample;
+                })
+                .catch((sampleError: unknown) => {
+                  console.debug('[Drone] Local AGL terrain refresh failed; retaining the last valid terrain sample.', sampleError);
+                })
+                .finally(() => {
+                  localGroundSampleInFlight = false;
+                });
+            }
+          }
+
           // Planet aim and proxy positions are owned by the single preRender pass (V5).
           telemetryTimer += dt;
           if (telemetryTimer >= 0.2) {
             telemetryTimer = 0;
             setDroneTelemetry({
-              altitude: Math.round(droneAltitudeOffsetRef.current * 10) / 10,
+              // AGL is current WGS84 altitude minus terrain under the current position,
+              // not the fixed launch/teleport reference offset.
+              altitude: Math.round(currentLocalAglMeters(state) * 10) / 10,
               absoluteAltitude: Math.round(state.altitude * 10) / 10,
               speed: Math.round(Math.hypot(state.velocityEast, state.velocityNorth, state.velocityUp) * 3.6),
               verticalSpeed: Math.round(state.velocityUp * 10) / 10,
@@ -4933,7 +5091,9 @@ export default function App() {
             terrainProviderRef.current = provider;
             // Sample the launch point once to establish a fixed vertical reference.
             // Never update this reference from streaming terrain while in flight.
-            void sampleGroundHeight(provider, initialState.longitude, initialState.latitude).then((groundHeight) => {
+            void sampleVisibleGroundHeight(current, provider, initialState.longitude, initialState.latitude).then((groundSample) => {
+              const groundHeight = groundSample.heightM;
+              localGroundSample = groundSample;
               const liveState = droneStateRef.current;
               if (!activeViewer() || !liveState || groundHeight === null) return;
               // Ignore a late startup sample if the user has already moved or teleported.
@@ -6949,10 +7109,6 @@ export default function App() {
         />
       )}
 
-      <div className="brand-lockup">
-        <div className="brand-symbol">◉</div>
-        <div><strong>ECLIPSE SIMULATOR</strong><span>EARTH FLIGHT · ORIGINAL PYTHON ENGINE</span></div>
-      </div>
 
       {simulatorSettings.showHudTelemetry && !eclipsePanelOpen && <aside className="flight-hud">
         <div className="hud-head"><span className="status-dot"/> DRONE LINK <strong>{globeReady ? 'ONLINE' : 'STARTING'}</strong></div>
@@ -7029,7 +7185,7 @@ export default function App() {
             <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> MOVE</span>
             <span><kbd>Q</kbd> DESCEND</span>
             <span><kbd>E</kbd> CLIMB</span>
-            <span><kbd>SHIFT</kbd> BOOST</span>
+            <span><kbd>Z</kbd><kbd>X</kbd> YAW</span>
             <span>DRAG MOUSE · LOOK</span>
             <span>SCROLL · ZOOM</span>
           </>
