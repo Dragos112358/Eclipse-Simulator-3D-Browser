@@ -233,3 +233,31 @@ kbd { display: inline-grid; place-items: center; min-width: 17px; height: 18px; 
   .hud-eclipse-status { margin-top: 9px; padding-top: 7px; }
 }
 
+/* SCENE_NOTICE_TOP_RIGHT_V61
+   Keep transient warnings/notices in the upper-right information area.
+   The desktop offset leaves the compass clear; tablet and mobile layouts
+   move the notice below the top controls rather than back to the bottom-left. */
+.scene-notice {
+  top: 18px;
+  right: 126px;
+  bottom: auto;
+  left: auto;
+  max-width: min(460px, calc(100vw - 600px));
+  z-index: 12;
+}
+
+@media (max-width: 1199px) {
+  .scene-notice {
+    top: 106px;
+    right: 132px;
+    max-width: min(360px, calc(100vw - 480px));
+  }
+}
+
+@media (max-width: 760px) {
+  .scene-notice {
+    top: 204px;
+    right: 10px;
+    max-width: min(340px, calc(100vw - 20px));
+  }
+}

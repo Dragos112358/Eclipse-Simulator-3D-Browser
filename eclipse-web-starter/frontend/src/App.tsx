@@ -318,8 +318,9 @@ const DRONE_MAX_SPEED_MPS = 300 / 3.6; // Exactly 300 km/h; Shift changes accele
 // PHOTOREALISTIC_3D_TILE_COLLISION_V20
 const DRONE_BUILDING_COLLISION_INTERVAL_MS = 80;
 const DRONE_BUILDING_COLLISION_LOOKAHEAD_SECONDS = 0.12;
-const DRONE_BUILDING_COLLISION_CLEARANCE_M = 2.2;
-const DRONE_BUILDING_COLLISION_SAMPLE_WIDTH_M = 4.0;
+const DRONE_BUILDING_COLLISION_CLEARANCE_M = 0.25;
+const DRONE_BUILDING_COLLISION_SAMPLE_WIDTH_M = 1.0;
+const DRONE_VISIBLE_GROUND_SAMPLE_WIDTH_M = 4.0;
 // CONTINUOUS_NATURAL_TERRAIN_COLLISION_V56
 // A small collision skin prevents numerical terrain penetration without moving
 // or respawning the drone. Terrain queries are asynchronous and batched.
@@ -3029,6 +3030,9 @@ export default function App() {
     let onCelestialPreRender: (() => void) | null = null;
     let lastDroneFrameTimestamp: number | null = null;
     let lastBuildingCollisionCheckAt = 0;
+    // Keep inertia at a 3D blocker; clamp displacement between scene sweeps.
+    let buildingCollisionBlockDirection: { east: number; north: number } | null = null;
+    let buildingCollisionBlockAt = 0;
     // CONTINUOUS_NATURAL_TERRAIN_COLLISION_V56
     // Latest asynchronously sampled corridor along the drone's current path.
     // It is read synchronously by the integrator; no terrain request runs per frame.
@@ -3094,7 +3098,7 @@ export default function App() {
           const sampled = await targetViewer.scene.sampleHeightMostDetailed(
             positions,
             excludedObjects,
-            DRONE_BUILDING_COLLISION_SAMPLE_WIDTH_M,
+            DRONE_VISIBLE_GROUND_SAMPLE_WIDTH_M,
           );
           const height = sampled[0]?.height;
           if (typeof height === 'number' && Number.isFinite(height)) {
@@ -4284,10 +4288,9 @@ export default function App() {
               (nextReferenceOffset >= DRONE_MAX_REFERENCE_OFFSET_M && state.velocityUp > 0)) {
             state.velocityUp = 0;
           }
-          // CONTINUOUS_NATURAL_TERRAIN_COLLISION_V56
-          // Resolve contact against Cesium World Terrain, independently of the
-          // optional Google Photorealistic building-collision setting. This uses
-          // cached corridor samples only; no synchronous scene query is performed.
+          // CONTINUOUS_NATURAL_TERRAIN_COLLISION_V60
+          // Resolve contact from the cached terrain corridor only. Moving samples
+          // keep the existing 7-point / 300 ms budget; hovering remains 1 point / 600 ms.
           const terrainGuard = naturalTerrainGuardAnchor;
           if (terrainGuard && timestamp - terrainGuard.sampledAt <= 1500 && terrainGuard.samples.length > 0) {
             const guardLatitudeRad = CesiumMath.toRadians(terrainGuard.latitude);
@@ -4297,86 +4300,144 @@ export default function App() {
             const alongTrackM = eastFromAnchorM * terrainGuard.eastUnit + northFromAnchorM * terrainGuard.northUnit;
             const crossTrackM = -eastFromAnchorM * terrainGuard.northUnit + northFromAnchorM * terrainGuard.eastUnit;
             const currentHorizontalSpeed = Math.hypot(state.velocityEast, state.velocityNorth);
+            const guardForwardSpeed = state.velocityEast * terrainGuard.eastUnit + state.velocityNorth * terrainGuard.northUnit;
+            const guardHeadingAligned = currentHorizontalSpeed < 0.75 ||
+              guardForwardSpeed / Math.max(0.001, currentHorizontalSpeed) >= 0.35;
             const skinM = DRONE_NATURAL_TERRAIN_CLEARANCE_M;
 
-            // Interpolate the cached terrain profile at the current footprint.
-            // Single-point samples are used while hovering or moving vertically.
+            // Use the nearest bracketing profile samples to estimate both height
+            // and the slope along the actual direction of travel.
             let terrainAtCurrentM: number | undefined;
-            if (Math.abs(crossTrackM) <= 12 && alongTrackM >= -8 &&
-                alongTrackM <= terrainGuard.lookAheadM + 8) {
+            let terrainSlope = 0;
+            let before: { distanceM: number; heightM: number } | undefined;
+            let after: { distanceM: number; heightM: number } | undefined;
+            if (Math.abs(crossTrackM) <= 8 && guardHeadingAligned &&
+                alongTrackM >= -8 && alongTrackM <= terrainGuard.lookAheadM + 8) {
+              for (const point of terrainGuard.samples) {
+                if (point.distanceM <= alongTrackM && (!before || point.distanceM > before.distanceM)) before = point;
+                if (point.distanceM >= alongTrackM && (!after || point.distanceM < after.distanceM)) after = point;
+              }
               if (terrainGuard.samples.length === 1) {
                 const distanceFromSample = horizontalDistanceMeters(
                   state.latitude, state.longitude,
                   terrainGuard.latitude, terrainGuard.longitude,
                 );
-                if (distanceFromSample <= 12) terrainAtCurrentM = terrainGuard.samples[0].heightM;
+                if (distanceFromSample <= 8) terrainAtCurrentM = terrainGuard.samples[0].heightM;
               } else {
-                let before: { distanceM: number; heightM: number } | undefined;
-                let after: { distanceM: number; heightM: number } | undefined;
-                for (const point of terrainGuard.samples) {
-                  if (point.distanceM <= alongTrackM && (!before || point.distanceM > before.distanceM)) before = point;
-                  if (point.distanceM >= alongTrackM && (!after || point.distanceM < after.distanceM)) after = point;
+                // At the ends of the corridor, use the closest segment rather than
+                // dropping the collision profile at the first/last sample.
+                if (!before) {
+                  before = terrainGuard.samples[0];
+                  after = terrainGuard.samples[1];
+                } else if (!after) {
+                  before = terrainGuard.samples[terrainGuard.samples.length - 2];
+                  after = terrainGuard.samples[terrainGuard.samples.length - 1];
                 }
                 if (before && after) {
                   const span = after.distanceM - before.distanceM;
                   const t = span > 1e-6 ? clamp((alongTrackM - before.distanceM) / span, 0, 1) : 0;
                   terrainAtCurrentM = before.heightM + (after.heightM - before.heightM) * t;
+                  if (span > 1e-4) terrainSlope = clamp((after.heightM - before.heightM) / span, -2.0, 2.0);
                 }
               }
             }
 
+            // Project velocity onto the local terrain tangent plane. Unlike the old
+            // full horizontal stop, this removes only motion directed into the slope,
+            // preserving the component that carries the aircraft along the surface.
+            const projectVelocityOutOfTerrain = (slopeAlongTrack: number): boolean => {
+              const normalLength = Math.sqrt(1 + slopeAlongTrack * slopeAlongTrack);
+              const normalEast = -slopeAlongTrack * terrainGuard.eastUnit / normalLength;
+              const normalNorth = -slopeAlongTrack * terrainGuard.northUnit / normalLength;
+              const normalUp = 1 / normalLength;
+              const inwardNormalSpeed = state.velocityEast * normalEast +
+                state.velocityNorth * normalNorth + state.velocityUp * normalUp;
+              if (inwardNormalSpeed >= -0.0001) return false;
+              state.velocityEast -= inwardNormalSpeed * normalEast;
+              state.velocityNorth -= inwardNormalSpeed * normalNorth;
+              state.velocityUp -= inwardNormalSpeed * normalUp;
+              return true;
+            };
+
             const absoluteAltitudeBeforeStep = state.altitude;
+            const previousOffsetForCollision = droneAltitudeOffsetRef.current;
             const proposedAbsoluteAltitude = droneReferenceElevationRef.current + nextReferenceOffset;
             if (terrainAtCurrentM !== undefined) {
               const contactAltitude = terrainAtCurrentM + skinM;
-              // If this frame crosses the terrain, stop vertical velocity exactly
-              // at contact. The correction is limited to this frame's penetration;
-              // no spawn reset, teleport, or ongoing altitude snap is performed.
-              if (state.velocityUp < 0 && absoluteAltitudeBeforeStep >= contactAltitude &&
-                  proposedAbsoluteAltitude <= contactAltitude) {
-                nextReferenceOffset = clamp(
-                  contactAltitude - droneReferenceElevationRef.current,
-                  DRONE_MIN_REFERENCE_OFFSET_M,
-                  DRONE_MAX_REFERENCE_OFFSET_M,
-                );
-                state.velocityUp = 0;
-              } else if (state.velocityUp < 0 && absoluteAltitudeBeforeStep < contactAltitude) {
-                // Already touching/inside terrain from a previous state: do not push
-                // the aircraft upward; simply prevent further downward penetration.
-                state.velocityUp = 0;
-              }
-              if (absoluteAltitudeBeforeStep < terrainAtCurrentM - skinM && currentHorizontalSpeed > 0.75) {
-                // Do not let horizontal thrust carry an already-clipped aircraft
-                // farther through the terrain. E remains available to climb out.
-                state.velocityEast = 0;
-                state.velocityNorth = 0;
+              const penetratedM = contactAltitude - absoluteAltitudeBeforeStep;
+              const crossedSurfaceThisFrame = absoluteAltitudeBeforeStep >= contactAltitude &&
+                proposedAbsoluteAltitude <= contactAltitude;
+              const alreadyPenetrating = penetratedM > 0.01;
+              if (crossedSurfaceThisFrame || alreadyPenetrating) {
+                projectVelocityOutOfTerrain(terrainSlope);
+                // Re-integrate the corrected vertical component. For an aircraft
+                // already below the cached surface, recover at a bounded rate so a
+                // refreshed/LOD-refined sample can never teleport it vertically.
+                const projectedOffset = previousOffsetForCollision + state.velocityUp * dt;
+                nextReferenceOffset = clamp(Math.max(nextReferenceOffset, projectedOffset),
+                  DRONE_MIN_REFERENCE_OFFSET_M, DRONE_MAX_REFERENCE_OFFSET_M);
+                if (alreadyPenetrating) {
+                  const recoveryStepM = Math.min(
+                    penetratedM,
+                    Math.min(0.06, Math.max(0.004, dt * 1.2)),
+                  );
+                  nextReferenceOffset = clamp(Math.max(nextReferenceOffset,
+                    previousOffsetForCollision + recoveryStepM),
+                    DRONE_MIN_REFERENCE_OFFSET_M, DRONE_MAX_REFERENCE_OFFSET_M);
+                }
               }
             }
 
-            // Predict the next short segment through the sampled terrain corridor.
-            // If terrain rises into the flight path (a mountain slope), cancel the
-            // horizontal velocity before the next integration step. This is
-            // deliberately a full stop on contact, not a position correction.
+            // Predict only over a short sweep-like horizon. The old 0.45 s test
+            // reacted too early and stopped flight well before contact. The cached
+            // profile still extends farther ahead to cover asynchronous tile latency.
             const stillAlignedWithSampledPath = currentHorizontalSpeed >= 0.75 &&
-              (state.velocityEast * terrainGuard.eastUnit + state.velocityNorth * terrainGuard.northUnit) /
-                Math.max(0.001, Math.hypot(state.velocityEast, state.velocityNorth)) >= 0.55;
-            if (stillAlignedWithSampledPath && Math.abs(crossTrackM) <= 12) {
+              guardForwardSpeed / Math.max(0.001, currentHorizontalSpeed) >= 0.55 &&
+              Math.abs(crossTrackM) <= 8;
+            if (stillAlignedWithSampledPath && terrainGuard.samples.length >= 2) {
               const predictionHorizonM = Math.min(
                 terrainGuard.lookAheadM,
-                Math.max(6, currentHorizontalSpeed * 0.45 + 3),
+                Math.max(3, currentHorizontalSpeed * 0.22 + 1.5),
               );
-              for (const point of terrainGuard.samples) {
+              for (let sampleIndex = 0; sampleIndex < terrainGuard.samples.length; sampleIndex += 1) {
+                const point = terrainGuard.samples[sampleIndex];
                 const aheadM = point.distanceM - alongTrackM;
-                if (aheadM < 1.5 || aheadM > predictionHorizonM) continue;
+                if (aheadM < 0.5 || aheadM > predictionHorizonM) continue;
                 const secondsToPoint = aheadM / Math.max(0.75, currentHorizontalSpeed);
                 const predictedAltitude = absoluteAltitudeBeforeStep + state.velocityUp * secondsToPoint;
                 if (predictedAltitude <= point.heightM + skinM) {
-                  state.velocityEast = 0;
-                  state.velocityNorth = 0;
-                  speedNow = Math.abs(state.velocityUp);
+                  const left = terrainGuard.samples[Math.max(0, sampleIndex - 1)];
+                  const right = terrainGuard.samples[Math.min(terrainGuard.samples.length - 1, sampleIndex + 1)];
+                  const slopeSpan = right.distanceM - left.distanceM;
+                  const impactSlope = slopeSpan > 1e-4
+                    ? clamp((right.heightM - left.heightM) / slopeSpan, -2.0, 2.0)
+                    : terrainSlope;
+                  if (projectVelocityOutOfTerrain(impactSlope)) {
+                    const projectedOffset = previousOffsetForCollision + state.velocityUp * dt;
+                    nextReferenceOffset = clamp(Math.max(nextReferenceOffset, projectedOffset),
+                      DRONE_MIN_REFERENCE_OFFSET_M, DRONE_MAX_REFERENCE_OFFSET_M);
+                  }
                   break;
                 }
               }
+            }
+          }
+
+          // Reuse the last 3D hit between the existing 80 ms scene queries.
+          // A near-tangential turn releases the latch so the drone can slide along a wall.
+          let maxHorizontalCollisionStepM: number | null = null;
+          if (buildingCollisionBlockDirection) {
+            const latchSpeed = Math.hypot(state.velocityEast, state.velocityNorth);
+            const latchAlignment = latchSpeed > 0.75
+              ? (state.velocityEast * buildingCollisionBlockDirection.east +
+                 state.velocityNorth * buildingCollisionBlockDirection.north) / latchSpeed
+              : -1;
+            if (timestamp - buildingCollisionBlockAt <= 250 &&
+                simulatorSettingsRef.current.buildingCollisionsEnabled &&
+                cameraModeRef.current !== 'overhead' && latchAlignment >= 0.20) {
+              maxHorizontalCollisionStepM = 0;
+            } else {
+              buildingCollisionBlockDirection = null;
             }
           }
 
@@ -4416,6 +4477,7 @@ export default function App() {
             if (collisionDroneModel) collisionExclusions.push(collisionDroneModel);
             let currentSurfaceHeight: number | undefined;
             let pathBlocked = false;
+            let blockedDistanceM: number | null = null;
             for (let sampleIndex = 0; sampleIndex <= sampleCount; sampleIndex += 1) {
               const distanceAlongPath = sampleCount > 0 ? lookAheadDistance * sampleIndex / sampleCount : 0;
               const eastDistance = horizontalSpeed > 0.5 ? state.velocityEast / horizontalSpeed * distanceAlongPath : 0;
@@ -4444,6 +4506,7 @@ export default function App() {
                 currentSurfaceHeight = sampledSurfaceHeight;
               } else if (predictedAltitude < sampledSurfaceHeight + DRONE_BUILDING_COLLISION_CLEARANCE_M) {
                 pathBlocked = true;
+                blockedDistanceM = distanceAlongPath;
                 break;
               }
             }
@@ -4452,17 +4515,33 @@ export default function App() {
             if (currentSurfaceHeight !== undefined &&
                 predictedAltitude < currentSurfaceHeight + DRONE_BUILDING_COLLISION_CLEARANCE_M) {
               const safeOffset = currentSurfaceHeight + DRONE_BUILDING_COLLISION_CLEARANCE_M - droneReferenceElevationRef.current;
-              nextReferenceOffset = clamp(Math.max(nextReferenceOffset, safeOffset), DRONE_MIN_REFERENCE_OFFSET_M, DRONE_MAX_REFERENCE_OFFSET_M);
+              // Recover from a late 3D Tiles hit gradually. A newly refined roof
+              // sample must not snap the aircraft several metres in one frame.
+              const maxSurfaceRecoveryM = Math.min(0.06, Math.max(0.004, dt * 1.2));
+              const boundedSafeOffset = Math.min(safeOffset, nextReferenceOffset + maxSurfaceRecoveryM);
+              nextReferenceOffset = clamp(Math.max(nextReferenceOffset, boundedSafeOffset),
+                DRONE_MIN_REFERENCE_OFFSET_M, DRONE_MAX_REFERENCE_OFFSET_M);
               if (state.velocityUp < 0) state.velocityUp = 0;
             }
-            // Stop horizontal thrust at the first occupied 3D footprint. Vertical
-            // input remains available so the pilot can climb above the roof and continue.
+            // Preserve velocity at contact. Clamp only the current frame's swept
+            // displacement and keep a short latch until the pilot turns along the face.
             if (pathBlocked) {
-              state.velocityEast = 0;
-              state.velocityNorth = 0;
-              speedNow = Math.abs(state.velocityUp);
+              const blockSpeed = Math.hypot(state.velocityEast, state.velocityNorth);
+              if (blockSpeed > 1e-6) {
+                if (maxHorizontalCollisionStepM === null) {
+                  maxHorizontalCollisionStepM = Math.max(0, (blockedDistanceM ?? 0) - 0.55);
+                }
+                buildingCollisionBlockDirection = {
+                  east: state.velocityEast / blockSpeed,
+                  north: state.velocityNorth / blockSpeed,
+                };
+                buildingCollisionBlockAt = timestamp;
+              }
+            } else {
+              buildingCollisionBlockDirection = null;
             }
           }
+          speedNow = Math.hypot(state.velocityEast, state.velocityNorth, state.velocityUp);
           droneAltitudeOffsetRef.current = nextReferenceOffset;
           // Integrate in the WGS84 local tangent frame: east/north metres -> lon/lat.
           const latitudeRad = CesiumMath.toRadians(state.latitude);
@@ -4472,11 +4551,15 @@ export default function App() {
           const earthRadiusM = Ellipsoid.WGS84.maximumRadius;
           const metersPerRadianLat = earthRadiusM;
           const metersPerRadianLon = earthRadiusM * Math.max(0.01, Math.cos(latitudeRad));
+          const intendedHorizontalStepM = Math.hypot(state.velocityEast, state.velocityNorth) * dt;
+          const horizontalStepScale = maxHorizontalCollisionStepM !== null && intendedHorizontalStepM > 1e-6
+            ? Math.min(1, maxHorizontalCollisionStepM / intendedHorizontalStepM)
+            : 1;
           state.longitude = wrapLongitude(
-            state.longitude + (state.velocityEast * dt / metersPerRadianLon) * CesiumMath.DEGREES_PER_RADIAN,
+            state.longitude + (state.velocityEast * dt * horizontalStepScale / metersPerRadianLon) * CesiumMath.DEGREES_PER_RADIAN,
           );
           state.latitude = clamp(
-            state.latitude + (state.velocityNorth * dt / metersPerRadianLat) * CesiumMath.DEGREES_PER_RADIAN,
+            state.latitude + (state.velocityNorth * dt * horizontalStepScale / metersPerRadianLat) * CesiumMath.DEGREES_PER_RADIAN,
             -89.9,
             89.9,
           );
