@@ -27,6 +27,13 @@ export type EclipseCatalogEvent = {
   gamma: number;
   latitude: number;
   longitude: number;
+  /** Signed hours from greatest eclipse (TT), from the original lunar catalogue. */
+  p1?: number | null;
+  u1?: number | null;
+  u2?: number | null;
+  u3?: number | null;
+  u4?: number | null;
+  p4?: number | null;
   /** Original lunar-catalogue U3-U2 duration, in minutes (totality only). */
   totality_duration_minutes?: number | null;
   delta_t_seconds: number;

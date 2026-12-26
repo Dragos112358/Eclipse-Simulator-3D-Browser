@@ -748,6 +748,29 @@ function calendarDateToJulianDay(year: number, month: number, day: number, hour:
 }
 
 /** Create Cesium time directly from the absolute UT Julian Day; never round-trip ancient dates through JS calendar fields. */
+/** ECLIPSE_TIMELINE_V57_UTC_PARSER
+ * Parse the backend's signed/extended ISO UTC timestamps without Date's
+ * Gregorian-only handling of ancient Julian-calendar dates.
+ */
+function eclipseIsoUtcToJulianDay(value: string | null | undefined): number | null {
+  if (!value) return null;
+  const match = /^([+-]?\d{1,6})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?Z$/.exec(value.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]) + Number(`0.${match[7] ?? '0'}`);
+  if (!Number.isInteger(year) || month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second >= 61) return null;
+  return calendarDateToJulianDay(year, month, day, hour + minute / 60 + second / 3600);
+}
+
+function formatEclipseTimelineUtc(julianDayUt: number): string {
+  const parts = julianDayToCalendarParts(julianDayUt);
+  return `${formatCalendarDateLabel(parts)} ${String(parts.hour).padStart(2, '0')}:${String(parts.minute).padStart(2, '0')}:${String(parts.second).padStart(2, '0')} UTC`;
+}
+
 function cesiumJulianDateFromUt(julianDay: number): JulianDate {
   // Cesium's JulianDate dayNumber/secondsOfDay are noon-based.
   // Splitting at JD + 0.5 shifts the clock by exactly 12 hours.
@@ -1606,6 +1629,12 @@ export default function App() {
   const [localCircumstancesLoading, setLocalCircumstancesLoading] = useState(false);
   const [localCircumstancesError, setLocalCircumstancesError] = useState('');
   const [localCircumstancesResult, setLocalCircumstancesResult] = useState<EclipseResult | null>(null);
+  // ECLIPSE_TIMELINE_STATE_V57: exact UTC contact instants, represented as UT Julian Days.
+  const [eclipseTimeline, setEclipseTimeline] = useState<{
+    title: string;
+    kind: 'solar' | 'lunar';
+    markers: Array<{ key: string; label: string; utcLabel: string; julianDayUt: number }>;
+  } | null>(null);
   const [localObserverSnapshot, setLocalObserverSnapshot] = useState<LocalObserverSnapshot | null>(null);
   const [videoExportOpen, setVideoExportOpen] = useState(false);
   const [videoExportMode, setVideoExportMode] = useState<VideoExportMode>('timelapse');
@@ -5700,6 +5729,7 @@ export default function App() {
     setError('');
     setMapNotice('');
     setResult(null);
+    setEclipseTimeline(null);
     try {
       if (!date) throw new Error('Select an eclipse date.');
       if (![latitude, longitude, elevation, hour, minute].every((v) => v.trim() !== '' && Number.isFinite(Number(v)))) {
@@ -5773,6 +5803,25 @@ export default function App() {
       const localResult = await calculateLocal(payload);
       if (requestId !== requestIdRef.current) return;
       setResult(localResult);
+
+      // ECLIPSE_TIMELINE_LOCAL_SOLAR_V57: show only contacts returned by Skyfield.
+      if (localResult.eclipse_visible) {
+        const localMarkers: Array<{ key: string; label: string; utcLabel: string; julianDayUt: number }> = [];
+        const addLocalMarker = (key: string, label: string, instant: string | null | undefined) => {
+          const julianDayUt = eclipseIsoUtcToJulianDay(instant);
+          if (julianDayUt === null || !Number.isFinite(julianDayUt)) return;
+          localMarkers.push({ key, label, utcLabel: formatEclipseTimelineUtc(julianDayUt), julianDayUt });
+        };
+        addLocalMarker('C1', 'Partial phase begins', localResult.contacts_utc?.C1);
+        addLocalMarker('C2', 'Central phase begins', localResult.contacts_utc?.C2);
+        addLocalMarker('MAX', 'Greatest eclipse', localResult.maximum_utc);
+        addLocalMarker('C3', 'Central phase ends', localResult.contacts_utc?.C3);
+        addLocalMarker('C4', 'Partial phase ends', localResult.contacts_utc?.C4);
+        localMarkers.sort((a, b) => a.julianDayUt - b.julianDayUt);
+        setEclipseTimeline(localMarkers.length ? { title: 'LOCAL SOLAR ECLIPSE CONTACTS', kind: 'solar', markers: localMarkers } : null);
+      } else {
+        setEclipseTimeline(null);
+      }
 
       if (viewer && !viewer.isDestroyed()) {
         viewer.entities.removeById('eclipse-observer');
@@ -5881,6 +5930,71 @@ export default function App() {
       DRONE_MAX_REFERENCE_OFFSET_M,
     );
     const ticket = ++cityTeleportRequestIdRef.current;
+
+    // ECLIPSE_TIMELINE_CATALOG_V57: lunar contacts come from signed TT offsets
+    // in the original lunar catalogue; convert each to UTC using the event ΔT.
+    if (event.kind === 'lunar') {
+      const lunarMarkers: Array<{ key: string; label: string; utcLabel: string; julianDayUt: number }> = [];
+      const maxJdUt = Number.isFinite(event.jd_ut) ? Number(event.jd_ut) : eventJdUt;
+      const maxJdTt = Number.isFinite(event.jd_tt) ? Number(event.jd_tt) : maxJdUt + (Number(event.delta_t_seconds) || 0) / 86400;
+      const deltaTDays = (Number(event.delta_t_seconds) || 0) / 86400;
+      const addLunarContact = (key: string, label: string, offsetHours: number | null | undefined) => {
+        if (offsetHours === null || offsetHours === undefined || !Number.isFinite(Number(offsetHours))) return;
+        const julianDayUt = Number.isFinite(event.jd_tt)
+          ? maxJdTt + Number(offsetHours) / 24 - deltaTDays
+          : maxJdUt + Number(offsetHours) / 24;
+        lunarMarkers.push({ key, label, utcLabel: formatEclipseTimelineUtc(julianDayUt), julianDayUt });
+      };
+      addLunarContact('P1', 'Penumbral phase begins', event.p1);
+      addLunarContact('U1', 'Umbral phase begins', event.u1);
+      addLunarContact('U2', 'Totality begins', event.u2);
+      lunarMarkers.push({ key: 'MAX', label: 'Greatest eclipse', utcLabel: formatEclipseTimelineUtc(maxJdUt), julianDayUt: maxJdUt });
+      addLunarContact('U3', 'Totality ends', event.u3);
+      addLunarContact('U4', 'Umbral phase ends', event.u4);
+      addLunarContact('P4', 'Penumbral phase ends', event.p4);
+      lunarMarkers.sort((a, b) => a.julianDayUt - b.julianDayUt);
+      setEclipseTimeline(lunarMarkers.length > 1 ? { title: 'LUNAR ECLIPSE CONTACTS · CATALOGUE', kind: 'lunar', markers: lunarMarkers } : null);
+    } else {
+      // Solar catalogue VIEW can select a refined local maximum; calculate the
+      // actual local contacts for that observer point, rather than using global
+      // catalogue approximations. The async ticket prevents stale UI updates.
+      setEclipseTimeline(null);
+      const targetParts = julianDayToCalendarParts(targetJdUt);
+      void calculateLocal({
+        date: formatCalendarDate(targetParts),
+        latitude: lat,
+        longitude: lon,
+        elevation_m: groundFallback,
+        hour: targetParts.hour,
+        minute: targetParts.minute,
+        second: targetParts.second,
+        language: 'English',
+      }).then((localEclipse) => {
+        if (ticket !== cityTeleportRequestIdRef.current) return;
+        if (!localEclipse.eclipse_visible) {
+          setEclipseTimeline(null);
+          return;
+        }
+        const solarMarkers: Array<{ key: string; label: string; utcLabel: string; julianDayUt: number }> = [];
+        const addSolarMarker = (key: string, label: string, instant: string | null | undefined) => {
+          const julianDayUt = eclipseIsoUtcToJulianDay(instant);
+          if (julianDayUt === null || !Number.isFinite(julianDayUt)) return;
+          solarMarkers.push({ key, label, utcLabel: formatEclipseTimelineUtc(julianDayUt), julianDayUt });
+        };
+        addSolarMarker('C1', 'Partial phase begins', localEclipse.contacts_utc?.C1);
+        addSolarMarker('C2', 'Central phase begins', localEclipse.contacts_utc?.C2);
+        addSolarMarker('MAX', 'Greatest eclipse', localEclipse.maximum_utc);
+        addSolarMarker('C3', 'Central phase ends', localEclipse.contacts_utc?.C3);
+        addSolarMarker('C4', 'Partial phase ends', localEclipse.contacts_utc?.C4);
+        solarMarkers.sort((a, b) => a.julianDayUt - b.julianDayUt);
+        setEclipseTimeline(solarMarkers.length > 1 ? { title: 'LOCAL SOLAR ECLIPSE CONTACTS', kind: 'solar', markers: solarMarkers } : null);
+      }).catch((contactError) => {
+        if (ticket === cityTeleportRequestIdRef.current) {
+          console.warn('[Eclipse timeline] Local solar contact calculation failed:', contactError);
+          setEclipseTimeline(null);
+        }
+      });
+    }
 
     // Re-anchor the local camera frame at the selected city and stop all drift.
     cameraAnchorTransformRef.current = null;
@@ -7842,6 +7956,100 @@ export default function App() {
           </div>
           <footer className="optics-footer"><span>SKYFIELD · DE441 · TRUE DISTANCE / RADIUS</span><button type="button" onClick={closeOptics}>CLOSE</button></footer>
         </aside>
+      )}
+
+      {/* SIMULATION_PLAYBACK_DOCK_V57: persistent Stellarium-style transport and speed controls. */}
+      <section className="simulation-playback-dock" aria-label="Simulation time playback">
+        <div className="simulation-playback-clock" title="Current simulation UTC time">{simulationTime}</div>
+        <div className="simulation-playback-transport" aria-label="Playback direction">
+          <button type="button" className={timeDirection === 'reverse' ? 'active' : ''} onClick={() => setClockSpeed('reverse')} title="Run backwards" aria-label="Run simulation backwards">◀◀</button>
+          <button type="button" className="simulation-playback-toggle" onClick={() => setClockSpeed(timeDirection === 'pause' ? 'forward' : 'pause')} title={timeDirection === 'pause' ? 'Play' : 'Pause'} aria-label={timeDirection === 'pause' ? 'Play simulation' : 'Pause simulation'}>{timeDirection === 'pause' ? '▶' : 'Ⅱ'}</button>
+          <button type="button" className={timeDirection === 'forward' ? 'active' : ''} onClick={() => setClockSpeed('forward')} title="Run forwards" aria-label="Run simulation forwards">▶▶</button>
+        </div>
+        <div className="simulation-playback-rate" title="Simulated seconds per real second">
+          <label htmlFor="simulation-playback-rate-input">RATE</label>
+          <input id="simulation-playback-rate-input" type="number" min="0.01" max={MAX_TIME_MULTIPLIER} step="any" value={timeSpeedInput} onChange={(event) => setTimeSpeedInput(event.target.value)} />
+          <span>sim s / real s</span>
+          <button type="button" onClick={() => {
+            const requested = Number(timeSpeedInput);
+            if (!Number.isFinite(requested) || requested <= 0) { setTimeError('Enter a playback rate greater than zero.'); return; }
+            const magnitude = Math.min(MAX_TIME_MULTIPLIER, Math.max(0.01, requested));
+            setTimeSpeedInput(String(magnitude));
+            setTimeError('');
+            const viewer = viewerRef.current;
+            if (!viewer || viewer.isDestroyed()) return;
+            if (timeDirection === 'pause') {
+              viewer.clock.multiplier = magnitude;
+              viewer.clock.shouldAnimate = false;
+              clockPlayingRef.current = false;
+              setPlaying(false);
+            } else {
+              setClockSpeed(timeDirection, magnitude);
+            }
+          }}>APPLY</button>
+        </div>
+        <div className="simulation-playback-presets" aria-label="Playback speed presets">
+          {[{ value: 1, label: '1×' }, { value: 60, label: '60×' }, { value: 300, label: '300×' }, { value: 3600, label: '1h/s' }, { value: 86400, label: '1d/s' }].map((preset) => (
+            <button type="button" key={preset.value} className={Number(timeSpeedInput) === preset.value ? 'active' : ''} onClick={() => {
+              setTimeSpeedInput(String(preset.value));
+              const viewer = viewerRef.current;
+              if (!viewer || viewer.isDestroyed()) return;
+              if (timeDirection === 'pause') {
+                viewer.clock.multiplier = preset.value;
+                viewer.clock.shouldAnimate = false;
+                clockPlayingRef.current = false;
+                setPlaying(false);
+              } else {
+                setClockSpeed(timeDirection, preset.value);
+              }
+            }}>{preset.label}</button>
+          ))}
+        </div>
+        <button type="button" className="simulation-playback-calendar" onClick={openTimeControl} title="Open full calendar and UTC / solar time control">TIME</button>
+      </section>
+
+      {/* ECLIPSE_CONTACT_TIMELINE_V57: click any verified contact to seek the Cesium clock. */}
+      {eclipseTimeline && eclipseTimeline.markers.length > 1 && (
+        <section className={`eclipse-contact-timeline eclipse-contact-timeline-${eclipseTimeline.kind}`} aria-label="Eclipse contact timeline">
+          <div className="eclipse-contact-timeline-heading">
+            <span>{eclipseTimeline.title}</span>
+            <small>SELECT A CONTACT TO JUMP TO ITS UTC TIME</small>
+            <button type="button" onClick={() => setEclipseTimeline(null)} aria-label="Close eclipse timeline">×</button>
+          </div>
+          <div className="eclipse-contact-timeline-track">
+            {eclipseTimeline.markers.map((marker, index) => (
+              <button type="button" className={`eclipse-contact-marker${marker.key === 'MAX' ? ' is-maximum' : ''}`} key={`${marker.key}-${marker.julianDayUt}`} onClick={() => {
+                const viewer = viewerRef.current;
+                if (!viewer || viewer.isDestroyed()) return;
+                viewer.clock.currentTime = cesiumJulianDateFromUt(marker.julianDayUt);
+                viewer.clock.multiplier = 0;
+                viewer.clock.shouldAnimate = false;
+                clockPlayingRef.current = false;
+                setPlaying(false);
+                setTimeDirection('pause');
+                const parts = julianDayToCalendarParts(marker.julianDayUt);
+                setSimulationTime(marker.utcLabel);
+                setHour(String(parts.hour));
+                setMinute(String(parts.minute));
+                if (parts.year >= 1 && parts.year <= 9999) {
+                  setDate(formatCalendarDate(parts));
+                  setDayInput(String(parts.day).padStart(2, '0'));
+                  setMonthInput(String(parts.month).padStart(2, '0'));
+                  setYearInput(String(parts.year));
+                  setCalendarMonth(parts.month - 1);
+                  setCalendarYear(parts.year);
+                } else {
+                  setDate('');
+                }
+                viewer.scene.requestRender();
+              }} title={`Jump to ${marker.label} · ${marker.utcLabel}`}>
+                <span className="eclipse-contact-marker-key">{marker.key}</span>
+                <span className="eclipse-contact-marker-label">{marker.label}</span>
+                <strong>{marker.utcLabel}</strong>
+              </button>
+            ))}
+          </div>
+        </section>
       )}
 
       {timeControlOpen && (
