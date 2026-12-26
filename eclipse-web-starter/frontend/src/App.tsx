@@ -1781,6 +1781,15 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [mapNotice, setMapNotice] = useState('');
+
+  // SCENE_NOTICE_AUTO_DISMISS_V62
+  // Keep scene notices readable, then dismiss them automatically. A changed
+  // notice restarts the timer; cleanup prevents an older timer clearing a newer one.
+  useEffect(() => {
+    if (!mapNotice) return;
+    const noticeTimeout = window.setTimeout(() => setMapNotice(''), 10_000);
+    return () => window.clearTimeout(noticeTimeout);
+  }, [mapNotice]);
   const [globeReady, setGlobeReady] = useState(false);
   const [imageryStatus, setImageryStatus] = useState('LOADING IMAGERY');
   const [terrainStatus, setTerrainStatus] = useState('LOADING TERRAIN');
