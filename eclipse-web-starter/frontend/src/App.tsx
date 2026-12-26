@@ -320,6 +320,13 @@ const DRONE_BUILDING_COLLISION_INTERVAL_MS = 80;
 const DRONE_BUILDING_COLLISION_LOOKAHEAD_SECONDS = 0.12;
 const DRONE_BUILDING_COLLISION_CLEARANCE_M = 2.2;
 const DRONE_BUILDING_COLLISION_SAMPLE_WIDTH_M = 4.0;
+// CONTINUOUS_NATURAL_TERRAIN_COLLISION_V56
+// A small collision skin prevents numerical terrain penetration without moving
+// or respawning the drone. Terrain queries are asynchronous and batched.
+const DRONE_NATURAL_TERRAIN_CLEARANCE_M = 0.35;
+const DRONE_NATURAL_TERRAIN_REFRESH_MS = 300;
+const DRONE_NATURAL_TERRAIN_STATIONARY_REFRESH_MS = 600;
+const DRONE_NATURAL_TERRAIN_LOOKAHEAD_SECONDS = 0.45;
 // Earth-cast shadow volumes extend behind the globe to the lunar-orbit region.
 const EARTH_SHADOW_CONE_LENGTH_M = 2_000_000_000;
 const DRONE_VIRTUAL_YAW_RATE_RAD_S = CesiumMath.toRadians(110); // Full deflection turns the aircraft at 110°/s.
@@ -2993,6 +3000,21 @@ export default function App() {
     let onCelestialPreRender: (() => void) | null = null;
     let lastDroneFrameTimestamp: number | null = null;
     let lastBuildingCollisionCheckAt = 0;
+    // CONTINUOUS_NATURAL_TERRAIN_COLLISION_V56
+    // Latest asynchronously sampled corridor along the drone's current path.
+    // It is read synchronously by the integrator; no terrain request runs per frame.
+    let naturalTerrainGuardInFlight = false;
+    let lastNaturalTerrainGuardRequestAt = 0;
+    let naturalTerrainGuardRequestOrigin: { latitude: number; longitude: number } | null = null;
+    let naturalTerrainGuardAnchor: {
+      latitude: number;
+      longitude: number;
+      eastUnit: number;
+      northUnit: number;
+      lookAheadM: number;
+      sampledAt: number;
+      samples: Array<{ distanceM: number; heightM: number }>;
+    } | null = null;
     // LOCAL_AGL_GROUND_TRACKING_V48: keep the sampled ground tied to its coordinates.
     let localGroundSample: {
       latitude: number;
@@ -3083,6 +3105,86 @@ export default function App() {
 
     const currentLocalAglMeters = (state: DroneState): number =>
       localAglMetersAt(state.latitude, state.longitude, state.altitude);
+    // CONTINUOUS_NATURAL_TERRAIN_COLLISION_V56
+    // Sample the natural terrain provider only (not the Google building mesh).
+    // The points form a short corridor in the direction of travel. The request is
+    // asynchronous and is refreshed at a low cadence, never inside every frame.
+    const requestNaturalTerrainGuardSample = (
+      targetViewer: Viewer,
+      provider: CesiumTerrainProvider,
+      state: DroneState,
+      timestamp: number,
+    ): void => {
+      if (naturalTerrainGuardInFlight || cameraModeRef.current === 'overhead') return;
+      const horizontalSpeed = Math.hypot(state.velocityEast, state.velocityNorth);
+      const hasPath = horizontalSpeed >= 0.75;
+      const eastUnit = hasPath ? state.velocityEast / horizontalSpeed : 0;
+      const northUnit = hasPath ? state.velocityNorth / horizontalSpeed : 0;
+      const lookAheadM = hasPath
+        ? clamp(horizontalSpeed * DRONE_NATURAL_TERRAIN_LOOKAHEAD_SECONDS + 5, 10, 52)
+        : 0;
+      const sampleCount = hasPath ? 7 : 1;
+      const latitudeRad = CesiumMath.toRadians(state.latitude);
+      const metresPerRadianLongitude = Ellipsoid.WGS84.maximumRadius * Math.max(0.01, Math.cos(latitudeRad));
+      const positions = Array.from({ length: sampleCount }, (_, index) => {
+        const distanceM = sampleCount > 1 ? lookAheadM * index / (sampleCount - 1) : 0;
+        const eastM = eastUnit * distanceM;
+        const northM = northUnit * distanceM;
+        const latitude = clamp(
+          state.latitude + (northM / Ellipsoid.WGS84.maximumRadius) * CesiumMath.DEGREES_PER_RADIAN,
+          -89.9,
+          89.9,
+        );
+        const longitude = wrapLongitude(
+          state.longitude + (eastM / metresPerRadianLongitude) * CesiumMath.DEGREES_PER_RADIAN,
+        );
+        return { position: Cartographic.fromDegrees(longitude, latitude), distanceM };
+      });
+      const requestedLatitude = state.latitude;
+      const requestedLongitude = state.longitude;
+      const requestedSpeed = horizontalSpeed;
+      naturalTerrainGuardInFlight = true;
+      lastNaturalTerrainGuardRequestAt = timestamp;
+      naturalTerrainGuardRequestOrigin = { latitude: requestedLatitude, longitude: requestedLongitude };
+
+      void sampleTerrainMostDetailed(provider, positions.map((entry) => entry.position), true)
+        .then((sampledPositions) => {
+          const liveState = droneStateRef.current;
+          if (!liveState || activeViewer() !== targetViewer) return;
+          const movedSinceRequest = horizontalDistanceMeters(
+            requestedLatitude,
+            requestedLongitude,
+            liveState.latitude,
+            liveState.longitude,
+          );
+          // Reject stale samples after a fast flight or a sharp change of direction.
+          const staleDistanceLimit = Math.max(24, Math.min(60, requestedSpeed * 0.65 + 12));
+          if (movedSinceRequest > staleDistanceLimit) return;
+          const samples = sampledPositions.flatMap((sampled, index) => {
+            const heightM = sampled?.height;
+            if (typeof heightM !== 'number' || !Number.isFinite(heightM)) return [];
+            return [{ distanceM: positions[index].distanceM, heightM }];
+          });
+          if (samples.length === 0) return;
+          naturalTerrainGuardAnchor = {
+            latitude: requestedLatitude,
+            longitude: requestedLongitude,
+            eastUnit,
+            northUnit,
+            lookAheadM,
+            sampledAt: performance.now(),
+            samples,
+          };
+        })
+        .catch((terrainError: unknown) => {
+          // An unavailable tile must not freeze the flight loop. The next scheduled
+          // batch retries; no zero-elevation fallback is ever substituted.
+          console.debug('[Drone] Natural-terrain guard sample unavailable; retrying asynchronously.', terrainError);
+        })
+        .finally(() => {
+          naturalTerrainGuardInFlight = false;
+        });
+    };
     const startupSettings = simulatorSettingsRef.current;
     const runtimeIonToken = (startupSettings.cesiumIonToken || CESIUM_ION_TOKEN).trim();
     const showFallbackImagery = (reason?: string) => {
@@ -4153,6 +4255,101 @@ export default function App() {
               (nextReferenceOffset >= DRONE_MAX_REFERENCE_OFFSET_M && state.velocityUp > 0)) {
             state.velocityUp = 0;
           }
+          // CONTINUOUS_NATURAL_TERRAIN_COLLISION_V56
+          // Resolve contact against Cesium World Terrain, independently of the
+          // optional Google Photorealistic building-collision setting. This uses
+          // cached corridor samples only; no synchronous scene query is performed.
+          const terrainGuard = naturalTerrainGuardAnchor;
+          if (terrainGuard && timestamp - terrainGuard.sampledAt <= 1500 && terrainGuard.samples.length > 0) {
+            const guardLatitudeRad = CesiumMath.toRadians(terrainGuard.latitude);
+            const northFromAnchorM = CesiumMath.toRadians(state.latitude - terrainGuard.latitude) * Ellipsoid.WGS84.maximumRadius;
+            const eastFromAnchorM = CesiumMath.toRadians(wrapLongitude(state.longitude - terrainGuard.longitude)) *
+              Ellipsoid.WGS84.maximumRadius * Math.max(0.01, Math.cos(guardLatitudeRad));
+            const alongTrackM = eastFromAnchorM * terrainGuard.eastUnit + northFromAnchorM * terrainGuard.northUnit;
+            const crossTrackM = -eastFromAnchorM * terrainGuard.northUnit + northFromAnchorM * terrainGuard.eastUnit;
+            const currentHorizontalSpeed = Math.hypot(state.velocityEast, state.velocityNorth);
+            const skinM = DRONE_NATURAL_TERRAIN_CLEARANCE_M;
+
+            // Interpolate the cached terrain profile at the current footprint.
+            // Single-point samples are used while hovering or moving vertically.
+            let terrainAtCurrentM: number | undefined;
+            if (Math.abs(crossTrackM) <= 12 && alongTrackM >= -8 &&
+                alongTrackM <= terrainGuard.lookAheadM + 8) {
+              if (terrainGuard.samples.length === 1) {
+                const distanceFromSample = horizontalDistanceMeters(
+                  state.latitude, state.longitude,
+                  terrainGuard.latitude, terrainGuard.longitude,
+                );
+                if (distanceFromSample <= 12) terrainAtCurrentM = terrainGuard.samples[0].heightM;
+              } else {
+                let before: { distanceM: number; heightM: number } | undefined;
+                let after: { distanceM: number; heightM: number } | undefined;
+                for (const point of terrainGuard.samples) {
+                  if (point.distanceM <= alongTrackM && (!before || point.distanceM > before.distanceM)) before = point;
+                  if (point.distanceM >= alongTrackM && (!after || point.distanceM < after.distanceM)) after = point;
+                }
+                if (before && after) {
+                  const span = after.distanceM - before.distanceM;
+                  const t = span > 1e-6 ? clamp((alongTrackM - before.distanceM) / span, 0, 1) : 0;
+                  terrainAtCurrentM = before.heightM + (after.heightM - before.heightM) * t;
+                }
+              }
+            }
+
+            const absoluteAltitudeBeforeStep = state.altitude;
+            const proposedAbsoluteAltitude = droneReferenceElevationRef.current + nextReferenceOffset;
+            if (terrainAtCurrentM !== undefined) {
+              const contactAltitude = terrainAtCurrentM + skinM;
+              // If this frame crosses the terrain, stop vertical velocity exactly
+              // at contact. The correction is limited to this frame's penetration;
+              // no spawn reset, teleport, or ongoing altitude snap is performed.
+              if (state.velocityUp < 0 && absoluteAltitudeBeforeStep >= contactAltitude &&
+                  proposedAbsoluteAltitude <= contactAltitude) {
+                nextReferenceOffset = clamp(
+                  contactAltitude - droneReferenceElevationRef.current,
+                  DRONE_MIN_REFERENCE_OFFSET_M,
+                  DRONE_MAX_REFERENCE_OFFSET_M,
+                );
+                state.velocityUp = 0;
+              } else if (state.velocityUp < 0 && absoluteAltitudeBeforeStep < contactAltitude) {
+                // Already touching/inside terrain from a previous state: do not push
+                // the aircraft upward; simply prevent further downward penetration.
+                state.velocityUp = 0;
+              }
+              if (absoluteAltitudeBeforeStep < terrainAtCurrentM - skinM && currentHorizontalSpeed > 0.75) {
+                // Do not let horizontal thrust carry an already-clipped aircraft
+                // farther through the terrain. E remains available to climb out.
+                state.velocityEast = 0;
+                state.velocityNorth = 0;
+              }
+            }
+
+            // Predict the next short segment through the sampled terrain corridor.
+            // If terrain rises into the flight path (a mountain slope), cancel the
+            // horizontal velocity before the next integration step. This is
+            // deliberately a full stop on contact, not a position correction.
+            const stillAlignedWithSampledPath = currentHorizontalSpeed >= 0.75 &&
+              (state.velocityEast * terrainGuard.eastUnit + state.velocityNorth * terrainGuard.northUnit) /
+                Math.max(0.001, Math.hypot(state.velocityEast, state.velocityNorth)) >= 0.55;
+            if (stillAlignedWithSampledPath && Math.abs(crossTrackM) <= 12) {
+              const predictionHorizonM = Math.min(
+                terrainGuard.lookAheadM,
+                Math.max(6, currentHorizontalSpeed * 0.45 + 3),
+              );
+              for (const point of terrainGuard.samples) {
+                const aheadM = point.distanceM - alongTrackM;
+                if (aheadM < 1.5 || aheadM > predictionHorizonM) continue;
+                const secondsToPoint = aheadM / Math.max(0.75, currentHorizontalSpeed);
+                const predictedAltitude = absoluteAltitudeBeforeStep + state.velocityUp * secondsToPoint;
+                if (predictedAltitude <= point.heightM + skinM) {
+                  state.velocityEast = 0;
+                  state.velocityNorth = 0;
+                  speedNow = Math.abs(state.velocityUp);
+                  break;
+                }
+              }
+            }
+          }
 
           // PHOTOREALISTIC_3D_TILE_COLLISION_V20
           // Scene.sampleHeight samples the currently rendered globe/3D Tiles surface.
@@ -4255,6 +4452,19 @@ export default function App() {
             89.9,
           );
           state.altitude = droneReferenceElevationRef.current + droneAltitudeOffsetRef.current;
+
+          // CONTINUOUS_NATURAL_TERRAIN_COLLISION_V56
+          // Keep the corridor fresh at 300 ms while moving and 600 ms while
+          // hovering. This is a single asynchronous batch, not per-frame work.
+          const naturalTerrainProvider = terrainProviderRef.current;
+          const naturalTerrainRefreshInterval = Math.hypot(state.velocityEast, state.velocityNorth) >= 0.75
+            ? DRONE_NATURAL_TERRAIN_REFRESH_MS
+            : DRONE_NATURAL_TERRAIN_STATIONARY_REFRESH_MS;
+          if (naturalTerrainProvider && !orbitalMotion && cameraModeRef.current !== 'overhead' &&
+              !naturalTerrainGuardInFlight &&
+              timestamp - lastNaturalTerrainGuardRequestAt >= naturalTerrainRefreshInterval) {
+            requestNaturalTerrainGuardSample(current, naturalTerrainProvider, state, timestamp);
+          }
 
           if (dronePointerRef.current.active) {
             state.heading = (state.heading + dronePointerRef.current.dx * DRONE_LOOK_YAW_SENSITIVITY * lookFovScale * mouseSensitivityRef.current) % (Math.PI * 2);
