@@ -639,9 +639,14 @@ export class EclipseOpticalEffects {
     coverage: number,
     isTotality: boolean,
   ): void {
-    const diamondEndCoverage = 0.99945;
-    const showDiamond = !isTotality && coverage >= DIAMOND_START_COVERAGE && coverage < diamondEndCoverage;
+    // ECLIPSE_CONTACT_EFFECTS_MUTUALLY_EXCLUSIVE_V59
+    // V59: Baily's Beads and the Diamond Ring are separate optical phases.
+    // Beads own the final 0.99925..0.99999 coverage window; the diamond flash
+    // ends exactly where the bead phase begins. This also separates them on
+    // the outgoing transition after totality.
     const showBeads = !isTotality && coverage >= BEADS_START_COVERAGE && coverage <= OPTICAL_EFFECTS_END_COVERAGE;
+    const showDiamond = !isTotality && !showBeads &&
+      coverage >= DIAMOND_START_COVERAGE && coverage < BEADS_START_COVERAGE;
     if (!showDiamond && !showBeads) {
       this.clearContactLightsOverlay();
       return;
@@ -724,7 +729,7 @@ export class EclipseOpticalEffects {
 
     if (showDiamond) {
       const diamondT = clamp(
-        (coverage - DIAMOND_START_COVERAGE) / (diamondEndCoverage - DIAMOND_START_COVERAGE),
+        (coverage - DIAMOND_START_COVERAGE) / (BEADS_START_COVERAGE - DIAMOND_START_COVERAGE),
         0,
         1,
       );
