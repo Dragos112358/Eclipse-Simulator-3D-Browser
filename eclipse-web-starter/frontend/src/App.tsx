@@ -1429,6 +1429,29 @@ export default function App() {
   const droneVisualRollRef = useRef(0);
   const droneStateRef = useRef<DroneState | null>(null);
   const cityTeleportRequestIdRef = useRef(0);
+  // AUTO_LOCAL_ECLIPSE_CONTACTS_ON_SPAWN_AND_MOVE_V1
+  // Debounced observer-local eclipse scan. Position updates arrive several
+  // times per second, so only meaningful moves or a changed simulation day
+  // trigger a Skyfield request.
+  const autoLocalEclipseRef = useRef<{
+    timer: number | null;
+    requestId: number;
+    pending: boolean;
+    lastRequestedAt: number;
+    lastLatitude: number;
+    lastLongitude: number;
+    lastDate: string;
+    latest: { latitude: number; longitude: number; date: string; elevationM: number };
+  }>({
+    timer: null,
+    requestId: 0,
+    pending: false,
+    lastRequestedAt: 0,
+    lastLatitude: Number.NaN,
+    lastLongitude: Number.NaN,
+    lastDate: '',
+    latest: { latitude: Number.NaN, longitude: Number.NaN, date: '', elevationM: 0 },
+  });
   const droneKeysRef = useRef<Set<string>>(new Set());
   const droneJoystickRef = useRef({ leftX: 0, leftY: 0, rightX: 0, rightY: 0 });
   const handleLeftJoystickChange = useCallback((x: number, y: number) => {
@@ -1793,6 +1816,157 @@ export default function App() {
   const [globeReady, setGlobeReady] = useState(false);
   const [imageryStatus, setImageryStatus] = useState('LOADING IMAGERY');
   const [terrainStatus, setTerrainStatus] = useState('LOADING TERRAIN');
+
+  // AUTO_LOCAL_ECLIPSE_CONTACTS_ON_SPAWN_AND_MOVE_V1
+  // Calculate the local solar contacts automatically at startup, after a
+  // meaningful observer move/teleport, or when the simulation crosses to a
+  // different day. The backend scans +/-12 hours around UTC noon, covering
+  // the selected UTC calendar day without requiring the user to open the
+  // eclipse calculator.
+  useEffect(() => {
+    if (!globeReady) return;
+
+    const tracker = autoLocalEclipseRef.current;
+    const currentLatitude = droneTelemetry.latitude;
+    const currentLongitude = droneTelemetry.longitude;
+    const currentDate = (simulationTime.split(/\s+/)[0] ?? '').trim();
+    const dateMatch = /^([+-]?\d{1,6})-(\d{2})-(\d{2})$/.exec(currentDate);
+
+    tracker.latest = {
+      latitude: currentLatitude,
+      longitude: currentLongitude,
+      date: currentDate,
+      elevationM: Number.isFinite(droneTelemetry.absoluteAltitude) ? droneTelemetry.absoluteAltitude : 0,
+    };
+
+    if (
+      !Number.isFinite(currentLatitude) || currentLatitude < -90 || currentLatitude > 90 ||
+      !Number.isFinite(currentLongitude) || currentLongitude < -180 || currentLongitude > 180 ||
+      !dateMatch
+    ) return;
+
+    const year = Number(dateMatch[1]);
+    const month = Number(dateMatch[2]);
+    const day = Number(dateMatch[3]);
+    if (!Number.isInteger(year) || month < 1 || month > 12 || day < 1 || day > 31) return;
+
+    const distanceMeters = (lat1: number, lon1: number, lat2: number, lon2: number) => {
+      const radians = Math.PI / 180;
+      const phi1 = lat1 * radians;
+      const phi2 = lat2 * radians;
+      const deltaPhi = (lat2 - lat1) * radians;
+      const deltaLambda = (lon2 - lon1) * radians;
+      const a = Math.sin(deltaPhi / 2) ** 2 +
+        Math.cos(phi1) * Math.cos(phi2) * Math.sin(deltaLambda / 2) ** 2;
+      return 6_371_008.8 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+    };
+
+    const dateChanged = tracker.lastDate !== currentDate;
+    const movedMeters = Number.isFinite(tracker.lastLatitude) && Number.isFinite(tracker.lastLongitude)
+      ? distanceMeters(tracker.lastLatitude, tracker.lastLongitude, currentLatitude, currentLongitude)
+      : Number.POSITIVE_INFINITY;
+
+    // Ignore normal telemetry refreshes. A 2.5 km move is enough to refresh
+    // local contacts; a 12-second cooldown prevents repeated calls while flying.
+    if (!dateChanged && movedMeters < 2_500) return;
+    if (tracker.pending || tracker.timer !== null) return;
+
+    const observerTeleported = movedMeters > 10_000;
+    const cooldownMs = tracker.lastRequestedAt > 0
+      ? Math.max(0, 12_000 - (Date.now() - tracker.lastRequestedAt))
+      : 0;
+    // Large location jumps (city search / observer placement) recalculate
+    // promptly; continuous joystick flight remains rate-limited.
+    const delayMs = dateChanged || tracker.lastRequestedAt === 0 || observerTeleported
+      ? 700
+      : Math.max(700, cooldownMs);
+
+    tracker.timer = window.setTimeout(() => {
+      tracker.timer = null;
+      if (tracker.pending) return;
+
+      const request = { ...tracker.latest };
+      const requestMatch = /^([+-]?\d{1,6})-(\d{2})-(\d{2})$/.exec(request.date);
+      if (!requestMatch) return;
+
+      tracker.pending = true;
+      const requestId = ++tracker.requestId;
+      tracker.lastRequestedAt = Date.now();
+      tracker.lastLatitude = request.latitude;
+      tracker.lastLongitude = request.longitude;
+      tracker.lastDate = request.date;
+
+      void calculateLocal({
+        date: request.date,
+        latitude: request.latitude,
+        longitude: request.longitude,
+        elevation_m: request.elevationM,
+        hour: 12,
+        minute: 0,
+        second: 0,
+        language: 'English',
+      }).then((localResult) => {
+        if (tracker.requestId !== requestId) return;
+
+        // Discard a result if the drone moved to another area while the
+        // request was in flight. The next telemetry update will schedule
+        // a fresh calculation for the new observer position.
+        const movedDuringRequest = distanceMeters(
+          request.latitude,
+          request.longitude,
+          tracker.latest.latitude,
+          tracker.latest.longitude,
+        );
+        if (tracker.latest.date !== request.date || movedDuringRequest > 2_500) return;
+
+        if (!localResult.eclipse_visible) {
+          // Do not erase a catalogue-selected lunar contact timeline.
+          setEclipseTimeline((current) => current?.kind === 'lunar' ? current : null);
+          return;
+        }
+
+        const markers: Array<{ key: string; label: string; utcLabel: string; julianDayUt: number }> = [];
+        const addMarker = (key: string, label: string, instant: string | null | undefined) => {
+          const julianDayUt = eclipseIsoUtcToJulianDay(instant);
+          if (julianDayUt === null || !Number.isFinite(julianDayUt)) return;
+          markers.push({
+            key,
+            label,
+            utcLabel: formatEclipseTimelineUtc(julianDayUt),
+            julianDayUt,
+          });
+        };
+
+        addMarker('C1', 'Partial phase begins', localResult.contacts_utc?.C1);
+        addMarker('C2', 'Central phase begins', localResult.contacts_utc?.C2);
+        addMarker('MAX', 'Greatest eclipse', localResult.maximum_utc);
+        addMarker('C3', 'Central phase ends', localResult.contacts_utc?.C3);
+        addMarker('C4', 'Partial phase ends', localResult.contacts_utc?.C4);
+        markers.sort((a, b) => a.julianDayUt - b.julianDayUt);
+
+        setEclipseTimeline(markers.length > 1
+          ? { title: 'LOCAL SOLAR ECLIPSE CONTACTS', kind: 'solar', markers }
+          : null);
+      }).catch((calculationError: unknown) => {
+        console.warn('[Auto eclipse contacts] Local calculation failed:', calculationError);
+      }).finally(() => {
+        if (tracker.requestId === requestId) tracker.pending = false;
+      });
+    }, delayMs);
+  }, [
+    globeReady,
+    droneTelemetry.latitude,
+    droneTelemetry.longitude,
+    droneTelemetry.absoluteAltitude,
+    simulationTime,
+  ]);
+
+  useEffect(() => () => {
+    const tracker = autoLocalEclipseRef.current;
+    if (tracker.timer !== null) window.clearTimeout(tracker.timer);
+    tracker.requestId += 1;
+    tracker.pending = false;
+  }, []);
 
   const closeEclipsePanel = useCallback(() => {
     setEclipseCalculatorOpen(false);

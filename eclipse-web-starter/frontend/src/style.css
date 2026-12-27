@@ -1171,3 +1171,13 @@ kbd { display: inline-grid; place-items: center; min-width: 17px; height: 18px; 
   }
 }
 
+/* HIDE_TRANSIENT_ORANGE_SCENE_NOTICES_ON_PHONES_V1
+   The transient amber scene notices are redundant on small touch screens.
+   Keep the same notices on desktop and tablets with roomy viewports. */
+@media screen and (max-width: 760px),
+       screen and (max-width: 1100px) and (max-height: 620px) and (orientation: landscape) {
+  .scene-notice {
+    display: none !important;
+  }
+}
+
