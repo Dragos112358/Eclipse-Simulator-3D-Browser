@@ -23,11 +23,7 @@ The browser edition is a separate rendering and application layer related to the
 </div>
 
 <!-- ACTIVE_BROWSER_LINK_START -->
-## 🌐 Active Browser Link
-
-**Active link:** [https://discussed-irrigation-magazine-springer.trycloudflare.com](https://discussed-irrigation-magazine-springer.trycloudflare.com)
-
-> Automatically updated after a successful HPC deployment. The public Quick Tunnel URL may change on the next deployment.
+## [🌐 Active Browser Link](https://periods-calling-plan-customers.trycloudflare.com)
 <!-- ACTIVE_BROWSER_LINK_END -->
 
 ---
