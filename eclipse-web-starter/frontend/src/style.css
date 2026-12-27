@@ -1416,3 +1416,284 @@ kbd { display: inline-grid; place-items: center; min-width: 17px; height: 18px; 
 
 /* RESPONSIVE_COMPACT_DESKTOP_V1_END */
 
+
+/* RESPONSIVE_MEDIUM_LAPTOP_V3
+   Dedicated layout for medium-resolution laptops such as 1600x900.
+   Large desktop and phone layouts remain untouched. */
+
+@media screen
+  and (min-width: 1400px)
+  and (max-width: 1650px)
+  and (min-height: 760px)
+  and (max-height: 950px) {
+
+  /* TOP NAVIGATION: remove the full-width strip.
+     Only the five navigation buttons remain visible, plus the menu toggle. */
+  .top-controls-row {
+    position: absolute !important;
+    top: 12px !important;
+    left: 12px !important;
+    right: auto !important;
+    width: auto !important;
+    height: auto !important;
+    min-height: 0 !important;
+    display: flex !important;
+    align-items: center !important;
+    gap: 7px !important;
+    padding: 0 !important;
+    border: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+  }
+
+  .main-menu-toggle {
+    flex: 0 0 62px !important;
+    width: 62px !important;
+    min-width: 62px !important;
+    height: 48px !important;
+  }
+
+  .simulator-shell > .top-controls-row > nav.toolbar {
+    position: relative !important;
+    inset: auto !important;
+    transform: none !important;
+    display: flex !important;
+    flex: 0 0 auto !important;
+    width: auto !important;
+    max-width: none !important;
+    min-width: 0 !important;
+    height: 58px !important;
+    max-height: 58px !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    justify-content: flex-start !important;
+    gap: 5px !important;
+    padding: 4px !important;
+    overflow: visible !important;
+    border: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+  }
+
+  .simulator-shell > .top-controls-row > nav.toolbar .tool-button {
+    flex: 0 0 58px !important;
+    width: 58px !important;
+    min-width: 58px !important;
+    height: 52px !important;
+    min-height: 52px !important;
+    padding: 3px !important;
+    gap: 2px !important;
+  }
+
+  .simulator-shell > .top-controls-row > nav.toolbar .tool-icon,
+  .simulator-shell > .top-controls-row > nav.toolbar .tool-icon svg {
+    width: 25px !important;
+    height: 25px !important;
+  }
+
+  .simulator-shell > .top-controls-row > nav.toolbar .tool-caption {
+    display: block !important;
+    font-size: 7px !important;
+  }
+
+  /* LEFT HUD: preserve the complete telemetry panel. */
+  .flight-hud {
+    display: block !important;
+    top: 91px !important;
+    left: 16px !important;
+    right: auto !important;
+    width: 270px !important;
+    max-width: 270px !important;
+    max-height: calc(100dvh - 190px) !important;
+    padding: 12px 13px !important;
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
+  }
+
+  .flight-hud > * {
+    display: revert !important;
+  }
+
+  .hud-clock {
+    display: flex !important;
+    flex-direction: column !important;
+  }
+
+  .hud-grid {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 9px 7px !important;
+  }
+
+  .hud-grid strong {
+    font-size: 9px !important;
+    white-space: normal !important;
+    overflow-wrap: anywhere !important;
+  }
+
+  .hud-speed strong {
+    font-size: 26px !important;
+  }
+
+  /* Brand and compass occupy the right-hand information area. */
+  .brand-lockup {
+    top: 12px !important;
+    right: 18px !important;
+  }
+
+  .compass-widget {
+    top: 72px !important;
+    right: 20px !important;
+    margin-top: 0 !important;
+  }
+
+  .compass-ring {
+    width: 62px !important;
+    height: 62px !important;
+  }
+
+  /* Timeline: smaller, centred, with a controlled width and height. */
+  .eclipse-contact-timeline {
+    top: auto !important;
+    left: 50% !important;
+    right: auto !important;
+    bottom: 76px !important;
+    transform: translateX(-50%) !important;
+    width: min(850px, calc(100vw - 390px)) !important;
+    max-width: min(850px, calc(100vw - 390px)) !important;
+    max-height: 104px !important;
+    padding: 6px 8px !important;
+    overflow: hidden !important;
+    z-index: 20 !important;
+  }
+
+  .eclipse-contact-timeline-heading {
+    gap: 6px !important;
+    margin-bottom: 4px !important;
+  }
+
+  .eclipse-contact-timeline-heading > span {
+    font-size: 8px !important;
+  }
+
+  .eclipse-contact-timeline-heading small {
+    display: none !important;
+  }
+
+  .eclipse-contact-timeline-heading > button {
+    width: 19px !important;
+    height: 19px !important;
+    font-size: 15px !important;
+  }
+
+  .eclipse-contact-timeline-track {
+    gap: 4px !important;
+    padding: 1px 1px 3px !important;
+  }
+
+  .eclipse-contact-marker {
+    flex: 1 0 112px !important;
+    min-width: 112px !important;
+    gap: 2px !important;
+    padding: 5px 6px !important;
+  }
+
+  .eclipse-contact-marker-key {
+    font-size: 10px !important;
+  }
+
+  .eclipse-contact-marker-label {
+    font-size: 7px !important;
+  }
+
+  .eclipse-contact-marker strong {
+    font-size: 7px !important;
+  }
+
+  /* Flight controls: compact but still comfortable to operate. */
+  .virtual-stick {
+    width: 100px !important;
+    height: 100px !important;
+    bottom: 18px !important;
+  }
+
+  .virtual-stick-left {
+    left: 14px !important;
+  }
+
+  .virtual-stick-right {
+    right: 48px !important;
+  }
+
+  .virtual-stick-knob {
+    width: 35px !important;
+    height: 35px !important;
+  }
+
+  /* Playback stays independent, at the bottom centre. */
+  .simulation-playback-dock {
+    left: 50% !important;
+    right: auto !important;
+    bottom: 8px !important;
+    transform: translateX(-50%) !important;
+    width: min(680px, calc(100vw - 300px)) !important;
+    max-width: min(680px, calc(100vw - 300px)) !important;
+    flex-wrap: nowrap !important;
+    gap: 4px !important;
+    padding: 5px 7px !important;
+  }
+
+  .simulation-playback-clock {
+    flex: 0 1 140px !important;
+    min-width: 0 !important;
+    max-width: 140px !important;
+    font-size: 8px !important;
+  }
+
+  .simulation-playback-dock button {
+    min-height: 29px !important;
+    padding: 4px 5px !important;
+    font-size: 7px !important;
+  }
+
+  .simulation-playback-presets {
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+    gap: 2px !important;
+  }
+
+  .simulation-playback-presets button {
+    flex: 1 1 0 !important;
+    min-width: 0 !important;
+    padding-left: 3px !important;
+    padding-right: 3px !important;
+  }
+
+  .zoom-controls {
+    right: 14px !important;
+    bottom: 112px !important;
+  }
+
+  .bottom-hints {
+    display: none !important;
+  }
+
+  .scene-status {
+    bottom: 10px !important;
+    left: 300px !important;
+  }
+
+  /* Keep open panels within the medium-sized viewport. */
+  .eclipse-panel {
+    top: 76px !important;
+    bottom: 70px !important;
+    left: 300px !important;
+    width: min(370px, calc(100vw - 330px)) !important;
+    max-height: calc(100dvh - 146px) !important;
+  }
+}
+
+/* RESPONSIVE_MEDIUM_LAPTOP_V3_END */
+
