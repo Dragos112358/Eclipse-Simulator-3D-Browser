@@ -20,7 +20,7 @@ export type WeatherSettings = {
   enableSnow: boolean;
 };
 
-export const WEATHER_GROUND_VIEW_MAX_AGL_M = 120; // WEATHER_GROUND_VIEW_ONLY_V2
+export const WEATHER_GROUND_VIEW_MAX_AGL_M = 10_000; // MOBILE_PERFORMANCE_PINCH_WEATHER_V1
 
 export const DEFAULT_WEATHER_SETTINGS: WeatherSettings = {
   cloudAltitudeKm: 6.1,

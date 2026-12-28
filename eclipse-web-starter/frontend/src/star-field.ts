@@ -347,6 +347,7 @@ export class StarFieldOverlay {
   private starsVisible = true;
   private twinkleEnabled = true;
   private starGlowMultiplier = 1000;
+  private lastSolarDiagnosticAt = 0;
   private starNamesVisible = false;
   private catalogueIdsVisible = false;
   private constellationLinesVisible = true;
@@ -619,6 +620,21 @@ export class StarFieldOverlay {
       : -90;
     const nightFactor = inSpaceCamera ? 1 : clamp((-sunAltitude - 3.0) / 12.0, 0, 1);
     const starLayerVisible = nightFactor > 0.015;
+    // MOBILE_PERFORMANCE_PINCH_WEATHER_V1: sparse diagnostics for reports of an
+    // incorrect day/night appearance on phones. Uses simulation UTC, not device timezone.
+    const diagnosticNow = performance.now();
+    if (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent) && diagnosticNow - this.lastSolarDiagnosticAt > 10_000) {
+      this.lastSolarDiagnosticAt = diagnosticNow;
+      console.info('[Solar visibility diagnostic]', {
+        simulationUtc: date.toISOString(),
+        latitudeDeg: Number(latitudeDegrees.toFixed(5)),
+        longitudeDeg: Number(longitudeDegrees.toFixed(5)),
+        cameraHeightM: Math.round(cameraHeight),
+        sunAltitudeDeg: Number(sunAltitude.toFixed(3)),
+        nightFactor: Number(nightFactor.toFixed(3)),
+        starsVisible: starLayerVisible,
+      });
+    }
 
     // RA/Dec are precessed from the catalogue's J2000 frame, then rotated by
     // Greenwich apparent sidereal time into ECEF. This gives one stable set of

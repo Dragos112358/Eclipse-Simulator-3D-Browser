@@ -3219,11 +3219,15 @@ export default function App() {
     let onVisibilityChange: (() => void) | null = null;
     let onPointerDown: ((event: PointerEvent) => void) | null = null;
     let onPointerMove: ((event: PointerEvent) => void) | null = null;
-    let onPointerUp: (() => void) | null = null;
+    let onPointerUp: ((event: PointerEvent) => void) | null = null;
+    let previousCanvasTouchActions: string[] = [];
     let onNativeCanvasClick: ((event: MouseEvent) => void) | null = null;
     let onNativeCanvasContextMenu: ((event: MouseEvent) => void) | null = null;
     let onNativeCanvasAuxClick: ((event: MouseEvent) => void) | null = null;
     let onWheel: ((event: WheelEvent) => void) | null = null;
+    // MOBILE_PERFORMANCE_PINCH_WEATHER_V1: pointer-pair state for native two-finger pinch.
+    const touchPointers = new Map<number, { x: number; y: number }>();
+    let previousPinchDistance = 0;
     let onClockTick: (() => void) | null = null;
     let onDronePreUpdate: (() => void) | null = null;
     let onCelestialPreRender: (() => void) | null = null;
@@ -3417,7 +3421,24 @@ export default function App() {
           naturalTerrainGuardInFlight = false;
         });
     };
-    const startupSettings = simulatorSettingsRef.current;
+    // MOBILE_PERFORMANCE_PINCH_WEATHER_V1
+    // Mobile-only runtime overrides: preserve saved settings and all desktop values.
+    const isMobilePerformanceDevice =
+      /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+      (navigator.maxTouchPoints > 1 && window.matchMedia('(max-width: 1024px)').matches);
+    const savedStartupSettings = simulatorSettingsRef.current;
+    const startupSettings = isMobilePerformanceDevice
+      ? {
+          ...savedStartupSettings,
+          terrainQuality: 'performance' as const,
+          cacheTiles: 256 as const,
+          fpsLimit: 30 as const,
+          resolutionScale: Math.min(savedStartupSettings.resolutionScale, 55),
+          groundAtmosphere: false,
+          waterEffect: false,
+          // Keep enableLighting: DE441 day/night and eclipse illumination must remain active.
+        }
+      : savedStartupSettings;
     const runtimeIonToken = (startupSettings.cesiumIonToken || CESIUM_ION_TOKEN).trim();
     const showFallbackImagery = (reason?: string) => {
       const current = activeViewer();
@@ -3476,9 +3497,9 @@ export default function App() {
             loadedTileset = await createGooglePhotorealistic3DTileset(
               { onlyUsingWithGoogleGeocoder: true },
               {
-                maximumScreenSpaceError: 12,
-                cacheBytes: 768 * 1024 * 1024,
-                maximumCacheOverflowBytes: 256 * 1024 * 1024,
+                maximumScreenSpaceError: isMobilePerformanceDevice ? 24 : 12,
+                cacheBytes: isMobilePerformanceDevice ? 128 * 1024 * 1024 : 768 * 1024 * 1024,
+                maximumCacheOverflowBytes: isMobilePerformanceDevice ? 64 * 1024 * 1024 : 256 * 1024 * 1024,
               },
             );
             const current = activeViewer();
@@ -3786,6 +3807,25 @@ export default function App() {
       document.addEventListener('visibilitychange', onVisibilityChange);
 
       onPointerDown = (event) => {
+        const pointerTarget = event.target as HTMLElement | null;
+        const isGlobeSurface = Boolean(pointerTarget?.closest('.cesium-viewer, .cesium-widget, canvas'));
+        const isInteractiveUi = Boolean(pointerTarget?.closest(
+          '.top-controls-row, .toolbar, .main-menu-panel, .eclipse-panel, .zoom-controls, .virtual-joysticks, .optics-panel, .astronomical-telemetry-panel, .time-control-panel, .video-export-panel, .local-circumstances-panel, .location-placement-panel, input, textarea, select, button'
+        ));
+        if (event.pointerType === 'touch' && isGlobeSurface && !isInteractiveUi) {
+          touchPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+          if (touchPointers.size === 2) {
+            const pair = [...touchPointers.values()];
+            previousPinchDistance = Math.hypot(pair[1].x - pair[0].x, pair[1].y - pair[0].y);
+            dronePointerRef.current.active = false;
+            dronePointerRef.current.dx = 0;
+            dronePointerRef.current.dy = 0;
+            overheadPanRef.current.active = false;
+            overheadPanRef.current.moved = false;
+            event.preventDefault();
+            return;
+          }
+        }
         if (event.button !== 0) return;
         if ((event.target as HTMLElement | null)?.closest(
           '.top-controls-row, .toolbar, .main-menu-panel, .eclipse-panel, .zoom-controls, .virtual-joysticks, .optics-panel, .astronomical-telemetry-panel, .time-control-panel, .video-export-panel, .local-circumstances-panel, .location-placement-panel, .flight-hud, .compass-widget, .bottom-hints, .scene-status, .scene-notice, .brand-lockup'
@@ -3821,6 +3861,29 @@ export default function App() {
         host.setPointerCapture?.(event.pointerId);
       };
       onPointerMove = (event) => {
+        if (touchPointers.has(event.pointerId) && touchPointers.size >= 2) {
+          touchPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+          const pair = [...touchPointers.values()];
+          const nextDistance = Math.hypot(pair[1].x - pair[0].x, pair[1].y - pair[0].y);
+          if (previousPinchDistance > 0 && nextDistance > 0) {
+            const ratio = previousPinchDistance / nextDistance;
+            if (Math.abs(Math.log(ratio)) > 0.002) {
+              if (cameraModeRef.current === 'overhead') {
+                scaleOverheadCameraHeight(ratio);
+              } else {
+                const currentViewer = activeViewer();
+                const frustum = currentViewer?.camera.frustum;
+                const currentFov = frustum && 'fov' in frustum && typeof frustum.fov === 'number'
+                  ? CesiumMath.toDegrees(frustum.fov)
+                  : opticsFovRef.current;
+                setOpticsFovValue(clamp(currentFov * ratio, 0.00001, 135));
+              }
+            }
+          }
+          previousPinchDistance = nextDistance;
+          event.preventDefault();
+          return;
+        }
         if (overheadPanRef.current.active) {
           if (event.buttons === 0) return;
           const totalDx = event.clientX - overheadPanRef.current.startX;
@@ -3924,7 +3987,15 @@ export default function App() {
         pointerState.dx += clamp(cssDx, -120, 120);
         pointerState.dy += clamp(cssDy, -120, 120);
       };
-      onPointerUp = () => {
+      onPointerUp = (event) => {
+        if (event && touchPointers.has(event.pointerId)) {
+          touchPointers.delete(event.pointerId);
+          if (touchPointers.size < 2) previousPinchDistance = 0;
+          if (touchPointers.size === 0) {
+            dronePointerRef.current.active = false;
+            overheadPanRef.current.active = false;
+          }
+        }
         dronePointerRef.current.active = false;
 
         if (cameraModeRef.current === 'overhead') {
@@ -4004,8 +4075,12 @@ export default function App() {
         overheadPanRef.current.moved = false;
       };
       host.addEventListener('pointerdown', onPointerDown);
-      window.addEventListener('pointermove', onPointerMove);
+      window.addEventListener('pointermove', onPointerMove, { passive: false });
       window.addEventListener('pointerup', onPointerUp);
+      window.addEventListener('pointercancel', onPointerUp);
+      const touchCanvases = host.querySelectorAll('canvas');
+      previousCanvasTouchActions = Array.from(touchCanvases, (canvas) => canvas.style.touchAction);
+      touchCanvases.forEach((canvas) => { canvas.style.touchAction = 'none'; });
 
       onWheel = (event) => {
         const target = event.target as HTMLElement | null;
@@ -5659,6 +5734,11 @@ export default function App() {
       if (onPointerDown) host.removeEventListener('pointerdown', onPointerDown);
       if (onPointerMove) window.removeEventListener('pointermove', onPointerMove);
       if (onPointerUp) window.removeEventListener('pointerup', onPointerUp);
+      if (onPointerUp) window.removeEventListener('pointercancel', onPointerUp);
+      touchPointers.clear();
+      host.querySelectorAll('canvas').forEach((canvas, index) => {
+        canvas.style.touchAction = previousCanvasTouchActions[index] ?? '';
+      });
       if (onWheel) host.removeEventListener('wheel', onWheel);
       if (onNativeCanvasClick) host.removeEventListener('click', onNativeCanvasClick);
       if (onNativeCanvasContextMenu) host.removeEventListener('contextmenu', onNativeCanvasContextMenu);
