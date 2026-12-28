@@ -3423,9 +3423,9 @@ export default function App() {
     };
     // MOBILE_PERFORMANCE_PINCH_WEATHER_V1
     // Mobile-only runtime overrides: preserve saved settings and all desktop values.
+    // Phone-only profile: do not classify touch laptops or tablets as phones.
     const isMobilePerformanceDevice =
-      /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
-      (navigator.maxTouchPoints > 1 && window.matchMedia('(max-width: 1024px)').matches);
+      /iPhone|iPod|Android.*Mobile|Windows Phone/i.test(navigator.userAgent);
     const savedStartupSettings = simulatorSettingsRef.current;
     const startupSettings = isMobilePerformanceDevice
       ? {
