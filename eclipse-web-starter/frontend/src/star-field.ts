@@ -765,8 +765,10 @@ export class StarFieldOverlay {
       }
     };
 
+    // STAR_LABELS_DAYLIGHT_VISIBILITY_V1
+    // Labels are annotations, not emitted star light. Show them whenever
+    // their individual UI toggles are enabled, including during daytime.
     const candidates = this.labelHandles.filter((item) => {
-      if (!starLayerVisible) return false;
       if (item.kind === 'star') return this.starNamesVisible;
       if (item.kind === 'catalog-id') return this.catalogueIdsVisible;
       return this.constellationNamesVisible;
