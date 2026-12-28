@@ -3516,12 +3516,42 @@ export default function App() {
             }
             current.scene.primitives.add(loadedTileset);
             photorealisticTileset = loadedTileset;
-            // Google Photorealistic 3D Tiles include their own terrain and surface
-            // imagery. Keep Cesium's terrain provider alive for sampleTerrainMostDetailed
-            // (drone AGL), but hide the duplicate globe/imagery renderer.
-            if (current.scene.globe) current.scene.globe.show = false;
-            setImageryLayerVisibility('ion', false);
-            setImageryLayerVisibility('fallback', false);
+            // GOOGLE_PHOTOREALISTIC_3D_TILES_V15
+            // Desktop retains the original tiles-only path. On phones, keep the
+            // WGS84 globe underneath the photorealistic mesh so Cesium can use its
+            // normal globe/vertex SkyAtmosphere path instead of the hidden-globe
+            // per-fragment atmosphere path, which is unreliable on some older
+            // Android Adreno drivers. The OSM layer is only an underlay/fallback;
+            // Google photorealistic tiles remain the detailed foreground surface.
+            if (current.scene.globe) {
+              if (isMobilePerformanceDevice) {
+                current.scene.globe.show = true;
+                current.scene.globe.enableLighting = true;
+                current.scene.globe.showGroundAtmosphere = true;
+                current.scene.globe.dynamicAtmosphereLighting = true;
+                current.scene.globe.dynamicAtmosphereLightingFromSun = true;
+              } else {
+                current.scene.globe.show = false;
+              }
+            }
+            if (isMobilePerformanceDevice) {
+              if (current.scene.skyAtmosphere) current.scene.skyAtmosphere.show = true;
+              setImageryLayerVisibility('ion', false);
+              setImageryLayerVisibility('fallback', true);
+            } else {
+              setImageryLayerVisibility('ion', false);
+              setImageryLayerVisibility('fallback', false);
+            }
+            console.info('[Mobile atmosphere fallback]', {
+              mobile: isMobilePerformanceDevice,
+              globeVisible: current.scene.globe?.show ?? false,
+              globeLighting: current.scene.globe?.enableLighting ?? false,
+              groundAtmosphere: current.scene.globe?.showGroundAtmosphere ?? false,
+              dynamicAtmosphereLighting: current.scene.globe?.dynamicAtmosphereLighting ?? false,
+              dynamicAtmosphereLightingFromSun: current.scene.globe?.dynamicAtmosphereLightingFromSun ?? false,
+              skyAtmosphereVisible: current.scene.skyAtmosphere?.show ?? false,
+              fallbackImageryVisible: isMobilePerformanceDevice,
+            });
             current.scene.requestRender();
             console.info('[Buildings 3D] Google Photorealistic 3D Tiles attached via Cesium ion.');
           } catch (photorealisticError) {
