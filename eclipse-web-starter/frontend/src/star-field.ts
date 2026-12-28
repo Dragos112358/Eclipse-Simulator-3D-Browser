@@ -325,8 +325,16 @@ type LabelHandle = {
   magnitude?: number;
 };
 
+export type StarFieldObserverContext = {
+  latitudeDegrees: number;
+  longitudeDegrees: number;
+  altitudeMeters: number;
+  isOrbital: boolean;
+};
+
 export class StarFieldOverlay {
   private readonly viewer: Viewer;
+  private readonly getObserverContext: (() => StarFieldObserverContext | null) | undefined;
   private readonly lineCollection: PolylineCollection;
   private readonly pointCollection: PointPrimitiveCollection;
   private readonly glowCollection: BillboardCollection;
@@ -354,8 +362,9 @@ export class StarFieldOverlay {
   private constellationNamesVisible = false;
   private readonly onPreUpdate = (_scene: unknown, time: JulianDate) => this.update(time);
 
-  constructor(viewer: Viewer) {
+  constructor(viewer: Viewer, getObserverContext?: () => StarFieldObserverContext | null) {
     this.viewer = viewer;
+    this.getObserverContext = getObserverContext;
     this.originalTerrainDepthTest = viewer.scene.globe.depthTestAgainstTerrain;
     this.glowTexture = createStarGlowTexture();
     this.lineCollection = viewer.scene.primitives.add(new PolylineCollection()) as PolylineCollection;
@@ -601,20 +610,37 @@ export class StarFieldOverlay {
   private update(time: JulianDate): void {
     if (this.destroyed || !this.isVisible() || this.viewer.isDestroyed()) return;
 
-    const cameraPosition = this.viewer.camera.positionWC;
-    const cartographic = Cartographic.fromCartesian(cameraPosition, Ellipsoid.WGS84);
-    const hasGeodeticPosition = Boolean(
-      cartographic && Number.isFinite(cartographic.latitude) && Number.isFinite(cartographic.longitude),
+    // Use the simulator's physical observer as the source of truth. The
+    // Cesium camera can be expressed through a moving local ENU transform;
+    // classifying day/night from camera.positionWC can therefore misclassify
+    // a ground observer as being in space on some mobile WebGL/browser paths.
+    const observerContext = this.getObserverContext?.() ?? null;
+    const hasObserverContext = Boolean(
+      observerContext && Number.isFinite(observerContext.latitudeDegrees) &&
+      Number.isFinite(observerContext.longitudeDegrees) && Number.isFinite(observerContext.altitudeMeters),
     );
-    const latitudeDegrees = hasGeodeticPosition ? cartographic!.latitude / DEG : 0;
-    const longitudeDegrees = hasGeodeticPosition ? cartographic!.longitude / DEG : 0;
-    const cameraHeight = hasGeodeticPosition ? cartographic!.height : Number.POSITIVE_INFINITY;
+    const cameraPosition = this.viewer.camera.positionWC;
+    const cameraCartographic = Cartographic.fromCartesian(cameraPosition, Ellipsoid.WGS84);
+    const hasCameraGeodeticPosition = Boolean(
+      cameraCartographic && Number.isFinite(cameraCartographic.latitude) && Number.isFinite(cameraCartographic.longitude),
+    );
+    const hasGeodeticPosition = hasObserverContext || hasCameraGeodeticPosition;
+    const latitudeDegrees = hasObserverContext
+      ? observerContext!.latitudeDegrees
+      : hasCameraGeodeticPosition ? cameraCartographic!.latitude / DEG : 0;
+    const longitudeDegrees = hasObserverContext
+      ? observerContext!.longitudeDegrees
+      : hasCameraGeodeticPosition ? cameraCartographic!.longitude / DEG : 0;
+    const cameraHeight = hasCameraGeodeticPosition ? cameraCartographic!.height : Number.POSITIVE_INFINITY;
+    const observerAltitude = hasObserverContext ? observerContext!.altitudeMeters : cameraHeight;
     const date = JulianDate.toDate(time);
-    const inSpaceCamera = cameraHeight > 100_000;
+    const inSpaceCamera = hasObserverContext
+      ? observerContext!.isOrbital || observerContext!.altitudeMeters > 100_000
+      : cameraHeight > 100_000;
 
-    // Atmospheric ground observations keep the natural twilight fade. Above
-    // 100 km the atmosphere is no longer the observing medium, so stars remain
-    // visible even when the satellite's Earth subpoint is in daylight.
+    // The solar altitude is always calculated at the simulated observer,
+    // not at a transformed/render camera position. Orbital observers retain
+    // the intentional always-visible celestial background.
     const sunAltitude = hasGeodeticPosition
       ? solarAltitudeDegrees(date, latitudeDegrees, longitudeDegrees)
       : -90;
@@ -629,7 +655,10 @@ export class StarFieldOverlay {
         simulationUtc: date.toISOString(),
         latitudeDeg: Number(latitudeDegrees.toFixed(5)),
         longitudeDeg: Number(longitudeDegrees.toFixed(5)),
-        cameraHeightM: Math.round(cameraHeight),
+        cameraHeightM: Number.isFinite(cameraHeight) ? Math.round(cameraHeight) : null,
+        observerAltitudeM: Number.isFinite(observerAltitude) ? Math.round(observerAltitude) : null,
+        observerContextUsed: hasObserverContext,
+        orbitalMode: observerContext?.isOrbital ?? false,
         sunAltitudeDeg: Number(sunAltitude.toFixed(3)),
         nightFactor: Number(nightFactor.toFixed(3)),
         starsVisible: starLayerVisible,

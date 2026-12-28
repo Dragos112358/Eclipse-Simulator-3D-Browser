@@ -3435,6 +3435,8 @@ export default function App() {
           fpsLimit: 30 as const,
           resolutionScale: Math.min(savedStartupSettings.resolutionScale, 55),
           // Preserve Cesium atmospheric scattering so daytime has a blue sky.
+          // Keep the solar terminator and atmospheric daylight tied to simulation UTC.
+          enableLighting: true,
           groundAtmosphere: true,
           waterEffect: false,
           // Keep enableLighting: DE441 day/night and eclipse illumination must remain active.
@@ -3487,6 +3489,10 @@ export default function App() {
         shouldAnimate: false,
       });
       viewerRef.current = viewer;
+      if (isMobilePerformanceDevice) {
+        const mobileSkyAtmosphere = viewer.scene.skyAtmosphere;
+        if (mobileSkyAtmosphere) mobileSkyAtmosphere.show = true;
+      }
       // GOOGLE_PHOTOREALISTIC_3D_TILES_V15
       // Google Photorealistic 3D Tiles are textured reality meshes (buildings, roofs,
       // trees and terrain), not OSM footprint extrusions. The official Cesium helper
@@ -5590,7 +5596,18 @@ export default function App() {
       skyGridOverlayRef.current.setEquatorialVisible(showEquatorialSkyGridRef.current);
 
       // STELLAR_CATALOG_OVERLAY_V1 · render the bundled user catalogue as Cesium primitives.
-      const starField = new StarFieldOverlay(viewer);
+      const starField = new StarFieldOverlay(viewer, () => {
+        const observer = droneStateRef.current;
+        if (!observer || !Number.isFinite(observer.latitude) ||
+            !Number.isFinite(observer.longitude) || !Number.isFinite(observer.altitude)) return null;
+        const mode = cameraModeRef.current;
+        return {
+          latitudeDegrees: observer.latitude,
+          longitudeDegrees: observer.longitude,
+          altitudeMeters: observer.altitude,
+          isOrbital: mode === 'leo' || mode === 'geo',
+        };
+      });
       starFieldOverlayRef.current = starField;
       starField.setTwinkleEnabled(showStarTwinkleRef.current);
       starField.setStarGlowMultiplier(starGlowMultiplierRef.current);
