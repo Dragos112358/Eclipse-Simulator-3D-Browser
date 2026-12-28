@@ -23,7 +23,7 @@ The browser edition is a separate rendering and application layer related to the
 </div>
 
 <!-- ACTIVE_BROWSER_LINK_START -->
-## [🌐 Active Browser Link](https://boss-conclude-glucose-quantity.trycloudflare.com)
+## [🌐 Active Browser Link](https://greetings-scientist-beginners-freely.trycloudflare.com)
 <!-- ACTIVE_BROWSER_LINK_END -->
 
 ---
