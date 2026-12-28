@@ -3434,7 +3434,8 @@ export default function App() {
           cacheTiles: 256 as const,
           fpsLimit: 30 as const,
           resolutionScale: Math.min(savedStartupSettings.resolutionScale, 55),
-          groundAtmosphere: false,
+          // Preserve Cesium atmospheric scattering so daytime has a blue sky.
+          groundAtmosphere: true,
           waterEffect: false,
           // Keep enableLighting: DE441 day/night and eclipse illumination must remain active.
         }
