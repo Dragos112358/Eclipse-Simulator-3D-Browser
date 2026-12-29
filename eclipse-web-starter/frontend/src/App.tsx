@@ -2228,29 +2228,43 @@ export default function App() {
       setOpticsError('Only the Sun, Moon and eight planets are available.');
       return;
     }
-    opticsTargetRef.current = target;
-    setOpticsTarget(target);
-    setOpticsError('');
     if (target === 'Free (None)') {
+      opticsTargetRef.current = target;
+      setOpticsTarget(target);
       setOpticsBodyInfo(null);
+      setOpticsError('');
       restoreOpticsCamera();
       setOpticsMessage('Free view selected. Celestial bodies remain placed from DE441.');
       return;
     }
+
+    // Validate every dependency before mutating the active target. This
+    // prevents a failed selection from leaving the camera locked to a name
+    // for which no valid current ephemeris sample exists.
     const viewer = viewerRef.current;
     if (!viewer || viewer.isDestroyed()) {
       setOpticsError('The 3D camera is not ready yet.');
       return;
     }
-    if (!opticsModeRef.current) {
-      if (!saveOpticsCamera()) return;
-      opticsModeRef.current = true;
-    }
     const body = celestialPositionsRef.current[target];
-    setOpticsBodyInfo(body ?? null);
-    setOpticsMessage(body
-      ? `Tracking ${target} with the live DE441 apparent position.`
-      : `Tracking ${target}: waiting for the first DE441 position sample…`);
+    if (!body || !Array.isArray(body.direction_enu) || body.direction_enu.length !== 3 ||
+        !body.direction_enu.every(Number.isFinite)) {
+      setOpticsError(`No valid DE441 direction is available for ${target} yet. Wait for the next ephemeris update.`);
+      return;
+    }
+    if (!opticsModeRef.current && !saveOpticsCamera()) {
+      setOpticsError('The camera pose could not be saved; the target was not changed.');
+      return;
+    }
+
+    // Commit the new target atomically after validation. If already
+    // tracking, retain the original free-camera pose but switch target now.
+    opticsTargetRef.current = target;
+    setOpticsTarget(target);
+    opticsModeRef.current = true;
+    setOpticsBodyInfo(body);
+    setOpticsError('');
+    setOpticsMessage(`Tracking ${target} with the live DE441 apparent position.`);
     viewer.scene.requestRender();
   }, [restoreOpticsCamera, saveOpticsCamera]);
 
@@ -4152,19 +4166,38 @@ export default function App() {
         if (!ray) return null;
 
         const direction = Cartesian3.normalize(ray.direction, new Cartesian3());
-        const height = Math.max(1, current.canvas.clientHeight);
+        const canvasWidth = Math.max(1, current.canvas.clientWidth);
+        const canvasHeight = Math.max(1, current.canvas.clientHeight);
+        const aspect = canvasWidth / canvasHeight;
         const frustum = current.camera.frustum;
-        const fovDegrees = 'fov' in frustum && typeof frustum.fov === 'number'
-          ? CesiumMath.toDegrees(frustum.fov)
-          : 90;
+        // Cesium PerspectiveFrustum.fov represents the larger axis. Convert it
+        // into horizontal and vertical FOV before evaluating a screen-space hit.
+        const fovRadians = 'fov' in frustum && typeof frustum.fov === 'number'
+          ? frustum.fov
+          : CesiumMath.toRadians(90);
+        const horizontalFov = aspect >= 1
+          ? fovRadians
+          : 2 * Math.atan(Math.tan(fovRadians / 2) * aspect);
+        const verticalFov = aspect >= 1
+          ? 2 * Math.atan(Math.tan(fovRadians / 2) / aspect)
+          : fovRadians;
+        const halfHorizontalTangent = Math.tan(horizontalFov / 2);
+        const halfVerticalTangent = Math.tan(verticalFov / 2);
 
-        // Minimum hit radius: 34 CSS pixels. A cap prevents an excessively
-        // large target when the camera is zoomed very far out.
-        const MIN_PICK_RADIUS_PX = 34;
-        const MAX_PICK_RADIUS_PX = 86;
-        const pixelsPerDegree = height / Math.max(fovDegrees, 0.00001);
-        const forgivingAngleDeg = MIN_PICK_RADIUS_PX / pixelsPerDegree;
-        const maximumAngleDeg = MAX_PICK_RADIUS_PX / pixelsPerDegree;
+        // Pick tolerance is measured in CSS pixels on both axes. The angular
+        // threshold uses the tighter axis, avoiding horizontal drift on wide
+        // displays and portrait phones.
+        const MIN_PICK_RADIUS_PX = 26;
+        const MAX_PICK_RADIUS_PX = 72;
+        const radiusPx = Math.min(MAX_PICK_RADIUS_PX, Math.max(MIN_PICK_RADIUS_PX,
+          Math.round(Math.min(canvasWidth, canvasHeight) * 0.045)));
+        const horizontalTolerance = Math.atan((radiusPx / canvasWidth) * 2 * halfHorizontalTangent);
+        const verticalTolerance = Math.atan((radiusPx / canvasHeight) * 2 * halfVerticalTangent);
+        const forgivingAngleDeg = CesiumMath.toDegrees(Math.max(horizontalTolerance, verticalTolerance));
+        const maximumAngleDeg = CesiumMath.toDegrees(Math.max(
+          Math.atan((MAX_PICK_RADIUS_PX / canvasWidth) * 2 * halfHorizontalTangent),
+          Math.atan((MAX_PICK_RADIUS_PX / canvasHeight) * 2 * halfVerticalTangent),
+        ));
 
         let best: {
           name: string;
@@ -4239,9 +4272,10 @@ export default function App() {
         );
       };
 
-      // CELESTIAL_FORGIVING_PICK_V2
-      // All input paths use one picker; duplicate Cesium/native events are coalesced.
-      let lastCelestialPick: { name: string; at: number } | null = null;
+      // CELESTIAL_FORGIVING_PICK_V3
+      // Deduplicate the same physical pointer click across Cesium and DOM listeners.
+      let lastCelestialPick: { name: string; at: number; x: number; y: number } | null = null;
+      let lastCelestialInput: { x: number; y: number; at: number } | null = null;
       const selectAstronomicalBodyAt = (position: Cartesian2): boolean => {
         // TOP_VIEW_NO_CELESTIAL_PICK_OR_TRACK_V26
         // Shared by Cesium LEFT/RIGHT_CLICK and native browser click fallbacks.
@@ -4253,8 +4287,15 @@ export default function App() {
         const name = pickAstronomicalBody(position);
         if (!name) return false;
         const now = performance.now();
-        if (lastCelestialPick?.name === name && now - lastCelestialPick.at < 280) return true;
-        lastCelestialPick = { name, at: now };
+        // Native DOM click and Cesium LEFT_CLICK can report one physical press
+        // a few milliseconds apart. Coalesce only spatially identical inputs;
+        // a deliberate click on another body remains selectable immediately.
+        if (lastCelestialInput && now - lastCelestialInput.at < 180 &&
+            Math.hypot(position.x - lastCelestialInput.x, position.y - lastCelestialInput.y) < 6) return true;
+        lastCelestialInput = { x: position.x, y: position.y, at: now };
+        if (lastCelestialPick?.name === name && now - lastCelestialPick.at < 180 &&
+            Math.hypot(position.x - lastCelestialPick.x, position.y - lastCelestialPick.y) < 6) return true;
+        lastCelestialPick = { name, at: now, x: position.x, y: position.y };
         selectAstronomicalBody(name);
         return true;
       };
