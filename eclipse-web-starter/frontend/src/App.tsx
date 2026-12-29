@@ -31,6 +31,7 @@ import {
   OpenStreetMapImageryProvider,
   ScreenSpaceEventHandler,
   ScreenSpaceEventType,
+  SceneTransforms,
   sampleTerrainMostDetailed,
   TimeStandard,
   Transforms,
@@ -3857,6 +3858,7 @@ export default function App() {
       window.addEventListener('blur', onBlur);
       document.addEventListener('visibilitychange', onVisibilityChange);
 
+      let celestialTrackingDragDistance = -1;
       onPointerDown = (event) => {
         const pointerTarget = event.target as HTMLElement | null;
         const isGlobeSurface = Boolean(pointerTarget?.closest('.cesium-viewer, .cesium-widget, canvas'));
@@ -3882,12 +3884,10 @@ export default function App() {
           '.top-controls-row, .toolbar, .main-menu-panel, .eclipse-panel, .zoom-controls, .virtual-joysticks, .optics-panel, .astronomical-telemetry-panel, .time-control-panel, .video-export-panel, .local-circumstances-panel, .location-placement-panel, .flight-hud, .compass-widget, .bottom-hints, .scene-status, .scene-notice, .brand-lockup'
         )) return;
 
-        if (opticsModeRef.current && opticsTargetRef.current !== 'Free (None)') {
-          // A click on the 3D scene is the explicit "unlock" gesture.
-          setOpticsOpen(false);
-          restoreOpticsCamera();
-          setOpticsMessage('Tracking released. Free drone camera controls are active.');
-        }
+        // CELESTIAL_PICK_PRESERVE_TRACKING_ON_TAP_V2
+        // Keep the current tracking camera through pointer-down. The click handler
+        // will select a body first, or unlock only when the click hits empty sky.
+        celestialTrackingDragDistance = opticsModeRef.current && opticsTargetRef.current !== 'Free (None)' ? 0 : -1;
 
         if (cameraModeRef.current === 'overhead') {
           const mapState = droneStateRef.current;
@@ -4037,8 +4037,23 @@ export default function App() {
         pointerState.lastY = event.clientY;
         pointerState.dx += clamp(cssDx, -120, 120);
         pointerState.dy += clamp(cssDy, -120, 120);
+
+        // CELESTIAL_TRACKING_DRAG_UNLOCK_V2
+        // Accumulate the complete pointer gesture independently of the flight
+        // loop, which may consume/reset dx and dy every animation frame.
+        if (celestialTrackingDragDistance >= 0) {
+          celestialTrackingDragDistance += Math.hypot(cssDx, cssDy);
+          if (celestialTrackingDragDistance >= 10) {
+            celestialTrackingDragDistance = -1;
+            setOpticsOpen(false);
+            opticsOpenRef.current = false;
+            restoreOpticsCamera();
+            setOpticsMessage('Tracking released by camera drag. Free drone camera controls are active.');
+          }
+        }
       };
       onPointerUp = (event) => {
+        celestialTrackingDragDistance = -1;
         if (event && touchPointers.has(event.pointerId)) {
           touchPointers.delete(event.pointerId);
           if (touchPointers.size < 2) previousPinchDistance = 0;
@@ -4156,97 +4171,77 @@ export default function App() {
       };
       host.addEventListener('wheel', onWheel, { passive: false });
 
-      // CELESTIAL_FORGIVING_PICK_V1
-      // Select planets using a forgiving screen-space target around each centre.
+      // CELESTIAL_SCREEN_SPACE_PICK_V2
+      // Pick against the actual projected positions used to draw the celestial
+      // proxy bodies. This avoids ray/world-frame drift after the camera tracks
+      // one body and then the user clicks another.
       const pickAstronomicalBody = (screenPosition: Cartesian2): string | null => {
         const current = activeViewer();
         if (!current) return null;
         const bodies = celestialPositionsRef.current;
-        const ray = current.camera.getPickRay(screenPosition);
-        if (!ray) return null;
-
-        const direction = Cartesian3.normalize(ray.direction, new Cartesian3());
         const canvasWidth = Math.max(1, current.canvas.clientWidth);
         const canvasHeight = Math.max(1, current.canvas.clientHeight);
-        const aspect = canvasWidth / canvasHeight;
+        const minimumDimension = Math.min(canvasWidth, canvasHeight);
         const frustum = current.camera.frustum;
-        // Cesium PerspectiveFrustum.fov represents the larger axis. Convert it
-        // into horizontal and vertical FOV before evaluating a screen-space hit.
-        const fovRadians = 'fov' in frustum && typeof frustum.fov === 'number'
+        const fov = 'fov' in frustum && typeof frustum.fov === 'number'
           ? frustum.fov
           : CesiumMath.toRadians(90);
-        const horizontalFov = aspect >= 1
-          ? fovRadians
-          : 2 * Math.atan(Math.tan(fovRadians / 2) * aspect);
+        const aspect = canvasWidth / canvasHeight;
         const verticalFov = aspect >= 1
-          ? 2 * Math.atan(Math.tan(fovRadians / 2) / aspect)
-          : fovRadians;
-        const halfHorizontalTangent = Math.tan(horizontalFov / 2);
-        const halfVerticalTangent = Math.tan(verticalFov / 2);
+          ? 2 * Math.atan(Math.tan(fov / 2) / aspect)
+          : fov;
+        const focalPixels = canvasHeight / (2 * Math.tan(verticalFov / 2));
 
-        // Pick tolerance is measured in CSS pixels on both axes. The angular
-        // threshold uses the tighter axis, avoiding horizontal drift on wide
-        // displays and portrait phones.
-        const MIN_PICK_RADIUS_PX = 26;
-        const MAX_PICK_RADIUS_PX = 72;
-        const radiusPx = Math.min(MAX_PICK_RADIUS_PX, Math.max(MIN_PICK_RADIUS_PX,
-          Math.round(Math.min(canvasWidth, canvasHeight) * 0.045)));
-        const horizontalTolerance = Math.atan((radiusPx / canvasWidth) * 2 * halfHorizontalTangent);
-        const verticalTolerance = Math.atan((radiusPx / canvasHeight) * 2 * halfVerticalTangent);
-        const forgivingAngleDeg = CesiumMath.toDegrees(Math.max(horizontalTolerance, verticalTolerance));
-        const maximumAngleDeg = CesiumMath.toDegrees(Math.max(
-          Math.atan((MAX_PICK_RADIUS_PX / canvasWidth) * 2 * halfHorizontalTangent),
-          Math.atan((MAX_PICK_RADIUS_PX / canvasHeight) * 2 * halfVerticalTangent),
-        ));
-
+        // 36–84 CSS px forgiving radius for tiny planetary discs. Physical
+        // apparent discs get their true projected radius plus a small margin.
+        const forgivingRadiusPx = Math.min(84, Math.max(36, Math.round(minimumDimension * 0.07)));
+        const maximumVisibleRadiusPx = Math.max(36, minimumDimension * 0.48);
         let best: {
           name: string;
           insidePhysicalDisc: boolean;
-          angle: number;
-          distance: number;
+          screenDistance: number;
+          bodyDistance: number;
         } | null = null;
 
         for (const [name, body] of Object.entries(bodies)) {
           if (!(name in ASTRONOMICAL_RADII_KM)) continue;
           const renderPosition = celestialRenderPositionsRef.current[name];
           if (!renderPosition) continue;
-
-          const cameraToBody = Cartesian3.subtract(
+          const centre = SceneTransforms.worldToWindowCoordinates(
+            current.scene,
             renderPosition,
-            current.camera.positionWC,
-            new Cartesian3(),
+            new Cartesian2(),
           );
-          const distance = Cartesian3.magnitude(cameraToBody);
-          if (!(distance > 0)) continue;
-          Cartesian3.divideByScalar(cameraToBody, distance, cameraToBody);
+          if (!centre || !Number.isFinite(centre.x) || !Number.isFinite(centre.y)) continue;
 
-          const dot = clamp(Cartesian3.dot(direction, cameraToBody), -1, 1);
-          const angle = CesiumMath.toDegrees(Math.acos(dot));
-          const physicalRadiusDeg = Math.atan2(
+          const dx = screenPosition.x - centre.x;
+          const dy = screenPosition.y - centre.y;
+          const screenDistance = Math.hypot(dx, dy);
+          const angularRadius = Math.atan2(
             body.physical_radius_km,
             Math.max(body.distance_km, 1),
-          ) * CesiumMath.DEGREES_PER_RADIAN;
-          const effectiveRadiusDeg = Math.min(
-            maximumAngleDeg,
-            Math.max(physicalRadiusDeg, forgivingAngleDeg),
           );
-          if (angle > effectiveRadiusDeg) continue;
+          const physicalRadiusPx = focalPixels * Math.tan(angularRadius);
+          const effectiveRadiusPx = Math.min(
+            maximumVisibleRadiusPx,
+            Math.max(forgivingRadiusPx, physicalRadiusPx + 10),
+          );
+          if (screenDistance > effectiveRadiusPx) continue;
 
           const candidate = {
             name,
-            insidePhysicalDisc: angle <= physicalRadiusDeg,
-            angle,
-            distance,
+            insidePhysicalDisc: screenDistance <= physicalRadiusPx + 4,
+            screenDistance,
+            bodyDistance: body.distance_km,
           };
-
-          // A hit on the actual visible disc wins. Outside it, choose the
-          // closest apparent centre; use distance as a stable tie-breaker.
+          // A hit on a visible physical disc wins. In the forgiving halo,
+          // choose the nearest projected centre to avoid selecting a neighbour.
           if (!best
             || (candidate.insidePhysicalDisc && !best.insidePhysicalDisc)
-            || (candidate.insidePhysicalDisc === best.insidePhysicalDisc
-              && (candidate.angle < best.angle - 0.0001
-                || (Math.abs(candidate.angle - best.angle) <= 0.0001
-                  && candidate.distance < best.distance)))) {
+            || (candidate.insidePhysicalDisc === best.insidePhysicalDisc &&
+              (candidate.screenDistance < best.screenDistance - 0.5 ||
+                (Math.abs(candidate.screenDistance - best.screenDistance) <= 0.5 &&
+                  candidate.bodyDistance < best.bodyDistance)))) {
             best = candidate;
           }
         }
@@ -4285,7 +4280,19 @@ export default function App() {
           return Boolean(pickAstronomicalBody(position));
         }
         const name = pickAstronomicalBody(position);
-        if (!name) return false;
+        if (!name) {
+          // CELESTIAL_EMPTY_SKY_UNLOCK_V2
+          // A click only releases the active body lock after picking has had
+          // the first chance to select another visible celestial body.
+          if (opticsModeRef.current && opticsTargetRef.current !== 'Free (None)') {
+            setOpticsOpen(false);
+            opticsOpenRef.current = false;
+            restoreOpticsCamera();
+            setOpticsMessage('Tracking released. Free drone camera controls are active.');
+            return true;
+          }
+          return false;
+        }
         const now = performance.now();
         // Native DOM click and Cesium LEFT_CLICK can report one physical press
         // a few milliseconds apart. Coalesce only spatially identical inputs;
