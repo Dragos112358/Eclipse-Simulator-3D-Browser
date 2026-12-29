@@ -26,12 +26,14 @@ The browser edition is a separate rendering and application layer related to the
 ## [🌐 Active Browser Link](https://album-thereby-cooper-hollow.trycloudflare.com)
 <!-- ACTIVE_BROWSER_LINK_END -->
 
+> **Initial Cesium terrain loading:** On a typical first load, allow approximately **10–12 seconds** for terrain tiles to appear and begin refining. The exact time depends on network speed, device performance and the amount of visible 3D content.
+
 ---
 
 ## 📖 Contents
 
-- [Overview](#-overview)
 - [Art Gallery](#-art-gallery)
+- [Overview](#-overview)
 - [Feature tour](#-feature-tour)
 - [Architecture](#-architecture)
 - [Astronomy and data model](#-astronomy-and-data-model)
@@ -55,85 +57,103 @@ The browser edition is a separate rendering and application layer related to the
 ---
 ## 🎨 Art Gallery
 
-A visual collection of screenshots from **Eclipse Simulator — 3D Browser Edition**. Each image is shown at a large size so the details of the 3D scene remain visible. Replace the short italic text below each image with your own English explanation.
+A visual tour of **Eclipse Simulator — 3D Browser Edition**, presented as a sequence of full-width screenshots. Each image highlights a different part of the 3D environment, astronomical tools or user interface.
 
-<div align="center">
-<table>
-<tr>
-<td align="center" width="50%">
-  <img src="docs/images/art-gallery/01.png" alt="Eclipse Simulator screenshot 1" width="100%" />
-  <br />
-  <em>Add your English description for image 01 here.</em>
-</td>
-<td align="center" width="50%">
-  <img src="docs/images/art-gallery/02.png" alt="Eclipse Simulator screenshot 2" width="100%" />
-  <br />
-  <em>Add your English description for image 02 here.</em>
-</td>
-</tr>
-<tr>
-<td align="center" width="50%">
-  <img src="docs/images/art-gallery/03.png" alt="Eclipse Simulator screenshot 3" width="100%" />
-  <br />
-  <em>Add your English description for image 03 here.</em>
-</td>
-<td align="center" width="50%">
-  <img src="docs/images/art-gallery/04.png" alt="Eclipse Simulator screenshot 4" width="100%" />
-  <br />
-  <em>Add your English description for image 04 here.</em>
-</td>
-</tr>
-<tr>
-<td align="center" width="50%">
-  <img src="docs/images/art-gallery/05.png" alt="Eclipse Simulator screenshot 5" width="100%" />
-  <br />
-  <em>Add your English description for image 05 here.</em>
-</td>
-<td align="center" width="50%">
-  <img src="docs/images/art-gallery/06.png" alt="Eclipse Simulator screenshot 6" width="100%" />
-  <br />
-  <em>Add your English description for image 06 here.</em>
-</td>
-</tr>
-<tr>
-<td align="center" width="50%">
-  <img src="docs/images/art-gallery/07.png" alt="Eclipse Simulator screenshot 7" width="100%" />
-  <br />
-  <em>Add your English description for image 07 here.</em>
-</td>
-<td align="center" width="50%">
-  <img src="docs/images/art-gallery/08.png" alt="Eclipse Simulator screenshot 8" width="100%" />
-  <br />
-  <em>Add your English description for image 08 here.</em>
-</td>
-</tr>
-<tr>
-<td align="center" width="50%">
-  <img src="docs/images/art-gallery/09.png" alt="Eclipse Simulator screenshot 9" width="100%" />
-  <br />
-  <em>Add your English description for image 09 here.</em>
-</td>
-<td align="center" width="50%">
-  <img src="docs/images/art-gallery/10.png" alt="Eclipse Simulator screenshot 10" width="100%" />
-  <br />
-  <em>Add your English description for image 10 here.</em>
-</td>
-</tr>
-<tr>
-<td align="center" width="50%">
-  <img src="docs/images/art-gallery/11.png" alt="Eclipse Simulator screenshot 11" width="100%" />
-  <br />
-  <em>Add your English description for image 11 here.</em>
-</td>
-<td align="center" width="50%">
-  <img src="docs/images/art-gallery/12.png" alt="Eclipse Simulator screenshot 12" width="100%" />
-  <br />
-  <em>Add your English description for image 12 here.</em>
-</td>
-</tr>
-</table>
-</div>
+### 01 · Aerial Exploration Over a 3D City
 
+<p align="center"><img src="docs/images/art-gallery/01.png" alt="Aerial view of a detailed 3D city with terrain and observer telemetry" width="100%" /></p>
+
+<p align="center"><em>Aerial view across a detailed city environment. Cesium streams terrain and 3D city content while the simulator keeps observer telemetry and time controls available on screen.</em></p>
+
+---
+
+### 02 · Total Solar Eclipse Observation
+
+<p align="center"><img src="docs/images/art-gallery/02.png" alt="Close-up view of a total solar eclipse with lunar and solar observation telemetry" width="100%" /></p>
+
+<p align="center"><em>A close-up view of the eclipsed Sun, with the Moon covering the solar disc. The astronomical telemetry panel displays live information for the selected celestial body.</em></p>
+
+---
+
+### 03 · Local Solar Eclipse Circumstances
+
+<p align="center"><img src="docs/images/art-gallery/03.png" alt="Local solar eclipse circumstances and contact information panel" width="100%" /></p>
+
+<p align="center"><em>The local eclipse calculator presents the event circumstances for the observer location, including eclipse geometry, contact information (C1-C4) and related observational values.</em></p>
+
+---
+
+### 04 · Solar Eclipse Catalogue
+
+<p align="center"><img src="docs/images/art-gallery/04.png" alt="Solar eclipse catalogue with event list and filtering controls" width="100%" /></p>
+
+<p align="center"><em>Browse solar eclipse events in the catalogue, using the available filters and sorting controls to explore events across different dates and eclipse types.</em></p>
+
+---
+
+### 05 · Detailed Eclipse Event and City Visibility
+
+<p align="center"><img src="docs/images/art-gallery/05.png" alt="Detailed 2026 total solar eclipse entry with event parameters and city visibility table" width="100%" /></p>
+
+<p align="center"><em>The event details view presents the selected 2026 total solar eclipse, its main parameters and a city table for examining local visibility along the eclipse region.</em></p>
+
+---
+
+### 06 · Jupiter — Optical Tracking at Night
+
+<p align="center"><img src="docs/images/art-gallery/06.png" alt="Close-up night-sky view of Jupiter with live astronomical telemetry" width="100%" /></p>
+
+<p align="center"><em>A close optical view of Jupiter during total solar eclipse from August 12, 2026. The selected planet is accompanied by live astronomical telemetry and the simulator’s observation controls.</em></p>
+
+---
+
+### 07 · Jupiter — Daylight Observation
+
+<p align="center"><img src="docs/images/art-gallery/07.png" alt="Jupiter selected as an optical target against a bright daytime sky" width="100%" /></p>
+
+<p align="center"><em>Jupiter remains available as an optical target against a bright daytime background, demonstrating celestial target selection and tracking in daylight conditions.</em></p>
+
+---
+
+### 08 · Dense Star Field Above the Horizon
+
+<p align="center"><img src="docs/images/art-gallery/08.png" alt="Dense star field rendered above a 3D city horizon" width="100%" /></p>
+
+<p align="center"><em>A rich star field fills the sky above the 3D city scene, showing the simulator’s celestial background from a ground-level observation perspective. Users can choose star light intensity from 1 to 500.000. (around 1000 the sky becomes realistic)</em></p>
+
+---
+
+### 09 · Constellations and Star Identification
+
+<p align="center"><img src="docs/images/art-gallery/09.png" alt="Constellation artwork, star labels and connecting lines in the 3D sky" width="100%" /></p>
+
+<p align="center"><em>The sky view combines stars with constellation artwork, connecting lines and labels to make the celestial field easier to explore and identify.</em></p>
+
+---
+
+### 10 · Atmospheric Conditions Controls
+
+<p align="center"><img src="docs/images/art-gallery/10.png" alt="Atmospheric conditions panel with cloud and fog adjustment controls" width="100%" /></p>
+
+<p align="center"><em>The atmospheric conditions panel exposes adjustable cloud and fog parameters, allowing the appearance of the local environment to be modified during a session.</em></p>
+
+---
+
+### 11 · Earth Against the Star Field
+
+<p align="center"><img src="docs/images/art-gallery/11.png" alt="Earth viewed from space against a dense star field" width="100%" /></p>
+
+<p align="center"><em>A wide view of Earth surrounded by a dense star field, illustrating the simulator’s transition from local observation to a global perspective.</em></p>
+
+---
+
+### 12 · Global Solar Eclipse Path
+
+<p align="center"><img src="docs/images/art-gallery/12.png" alt="Earth globe with the central solar eclipse path displayed across its surface" width="100%" /></p>
+
+<p align="center"><em>The globe displays the calculated central eclipse path across Earth’s surface during the total solar eclipse from August 2, 2027, providing a geographic overview of the event’s track.</em></p>
+
+---
 ---
 
 ## 🌍 Overview
