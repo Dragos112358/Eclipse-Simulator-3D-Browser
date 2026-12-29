@@ -330,6 +330,12 @@ export type StarFieldObserverContext = {
   longitudeDegrees: number;
   altitudeMeters: number;
   isOrbital: boolean;
+
+  // Allow the celestial background in Top View, regardless of daylight.
+  forceCelestialBackground?: boolean;
+
+  // Full local solar coverage by the Moon.
+  totalSolarEclipse?: boolean;
 };
 
 export class StarFieldOverlay {
@@ -644,7 +650,27 @@ export class StarFieldOverlay {
     const sunAltitude = hasGeodeticPosition
       ? solarAltitudeDegrees(date, latitudeDegrees, longitudeDegrees)
       : -90;
-    const nightFactor = inSpaceCamera ? 1 : clamp((-sunAltitude - 3.0) / 12.0, 0, 1);
+    const forceCelestialBackground =
+      observerContext?.forceCelestialBackground === true;
+
+    const totalSolarEclipse =
+      observerContext?.totalSolarEclipse === true;
+
+    // Normal night/day visibility, or forced visibility in Top View.
+    const astronomicalNightFactor =
+      (inSpaceCamera || forceCelestialBackground)
+        ? 1
+        : clamp((-sunAltitude - 3.0) / 12.0, 0, 1);
+
+    // During totality, reveal the stars without making the scene
+    // as bright as a normal astronomical night.
+    const eclipseVisibilityFloor = totalSolarEclipse ? 0.55 : 0;
+
+    const nightFactor = Math.max(
+      astronomicalNightFactor,
+      eclipseVisibilityFloor,
+    );
+
     const starLayerVisible = nightFactor > 0.015;
     // MOBILE_PERFORMANCE_PINCH_WEATHER_V1: sparse diagnostics for reports of an
     // incorrect day/night appearance on phones. Uses simulation UTC, not device timezone.

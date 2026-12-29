@@ -5683,7 +5683,17 @@ export default function App() {
           latitudeDegrees: observer.latitude,
           longitudeDegrees: observer.longitude,
           altitudeMeters: observer.altitude,
+
           isOrbital: mode === 'leo' || mode === 'geo',
+
+          // Top View keeps the celestial background visible during daytime.
+          forceCelestialBackground: mode === 'overhead',
+
+          // Reuse the existing apparent Sun/Moon disc-overlap calculation.
+          totalSolarEclipse:
+            calculateLiveSolarDiscTelemetry(
+              celestialPositionsRef.current,
+            )?.status === 'TOTAL ECLIPSE',
         };
       });
       starFieldOverlayRef.current = starField;
