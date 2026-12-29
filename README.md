@@ -23,7 +23,7 @@ The browser edition is a separate rendering and application layer related to the
 </div>
 
 <!-- ACTIVE_BROWSER_LINK_START -->
-## [🌐 Active Browser Link](https://album-thereby-cooper-hollow.trycloudflare.com)
+## [🌐 Active Browser Link](https://principles-baker-cabin-communicate.trycloudflare.com)
 <!-- ACTIVE_BROWSER_LINK_END -->
 
 > **Initial Cesium terrain loading:** On a typical first load, allow approximately **10–12 seconds** for terrain tiles to appear and begin refining. The exact time depends on network speed, device performance and the amount of visible 3D content.
