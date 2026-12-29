@@ -117,3 +117,28 @@ def test_catalog_reports_missing_original_data_without_fake_rows(tmp_path: Path)
     assert response["catalog_available"] is False
     assert response["events"] == []
     assert "fetch-upstream-catalogs.sh" in response["message"]
+
+# DELTA_T_IERS_CATALOG_TESTS_V1
+class _FakeCatalogSkyfieldTime:
+    delta_t = 69.1710
+
+
+class _FakeCatalogTimescale:
+    def tt_jd(self, jd_tt: float):
+        return _FakeCatalogSkyfieldTime()
+
+
+def test_solar_catalogue_uses_iers_delta_t_when_timescale_is_available() -> None:
+    event = parse_solar_line(_solar_line(), 17, timescale=_FakeCatalogTimescale())
+    assert event is not None
+    assert abs(event["delta_t_seconds"] - 69.1710) < 1e-9
+    assert event["delta_t_details_seconds"] == event["delta_t_seconds"]
+    assert event["delta_t_source"].startswith("IERS")
+
+
+def test_lunar_catalogue_uses_iers_delta_t_when_timescale_is_available() -> None:
+    event = parse_lunar_line(_lunar_line(), 22, timescale=_FakeCatalogTimescale())
+    assert event is not None
+    assert abs(event["delta_t_seconds"] - 69.1710) < 1e-9
+    assert event["delta_t_details_seconds"] == event["delta_t_seconds"]
+    assert event["delta_t_source"].startswith("IERS")

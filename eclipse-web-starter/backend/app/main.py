@@ -209,6 +209,10 @@ async def lifespan(app: FastAPI):
         app.state.startup_error = str(exc)
     else:
         app.state.startup_error = None
+        # Match the catalogue's modern TT-UT1 values to the same IERS table
+        # already used by the astronomy engine for 1900-2100.
+        with engine._lock:
+            catalog.set_timescale(engine._get_module().ts)
         try:
             # This invokes the same CSV cache loader used by the original Server.py.
             # The web backend calls its city solvers directly instead of opening UDP.

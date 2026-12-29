@@ -115,6 +115,31 @@ def delta_t_details_seconds(year: int, month: int) -> float:
     return -20.0 + 32.0 * u * u
 
 
+def _catalog_delta_t_seconds(
+    *,
+    timescale: Any | None,
+    jd_tt: float,
+    year: int,
+    fallback_seconds: float,
+) -> tuple[float, str]:
+    """Return IERS TT-UT1 for modern dates, otherwise the historical fallback.
+
+    The rest of the backend uses Skyfield/IERS for 1900-2100. The catalogue
+    must use the same time scale so that its TT-to-UT conversion and displayed
+    Delta-T agree with local calculations and live telemetry.
+    """
+    if timescale is not None and 1900 <= int(year) <= 2100:
+        skyfield_time = timescale.tt_jd(float(jd_tt))
+        value = float(skyfield_time.delta_t)
+        if not math.isfinite(value):
+            raise ValueError(
+                f"Skyfield returned a non-finite IERS Delta-T for year {year}: {value!r}"
+            )
+        return value, "IERS finals2000A.all (TT-UT1)"
+
+    return float(fallback_seconds), "Espenak-Meeus fallback"
+
+
 def calendar_to_jd(year: int, month: int, day: int, hour: float) -> float:
     y, m = year, month
     if m <= 2:
@@ -247,7 +272,9 @@ def _solar_geometry(parts: list[str]) -> dict[str, Any]:
     }
 
 
-def parse_solar_line(line: str, line_number: int) -> dict[str, Any] | None:
+def parse_solar_line(
+    line: str, line_number: int, timescale: Any | None = None
+) -> dict[str, Any] | None:
     if len(line) < 100:
         return None
     parts = line.split()
@@ -262,7 +289,13 @@ def parse_solar_line(line: str, line_number: int) -> dict[str, Any] | None:
     if not math.isfinite(raw_jd_tt):
         return None
 
-    delta_t = delta_t_solar_seconds(source_year, source_month)
+    fallback_delta_t = delta_t_solar_seconds(source_year, source_month)
+    delta_t, delta_t_source = _catalog_delta_t_seconds(
+        timescale=timescale,
+        jd_tt=raw_jd_tt,
+        year=source_year,
+        fallback_seconds=fallback_delta_t,
+    )
     jd_ut = raw_jd_tt - delta_t / 86400.0
     year, month, day, hour_utc = julian_to_calendar(jd_ut, source_year)
     if not (-13000 <= year <= 17000):
@@ -300,7 +333,8 @@ def parse_solar_line(line: str, line_number: int) -> dict[str, Any] | None:
         "latitude": geometry["latitude"],
         "longitude": geometry["longitude"],
         "delta_t_seconds": delta_t,
-        "delta_t_details_seconds": delta_t_details_seconds(year, month),
+        "delta_t_details_seconds": delta_t,
+        "delta_t_source": delta_t_source,
         "gamma_factor": geometry["gamma_factor"],
         "jd_tt": raw_jd_tt,
         # Exact Universal Time Julian Date; the frontend must use this
@@ -313,7 +347,9 @@ def parse_solar_line(line: str, line_number: int) -> dict[str, Any] | None:
     }
 
 
-def parse_lunar_line(line: str, line_number: int) -> dict[str, Any] | None:
+def parse_lunar_line(
+    line: str, line_number: int, timescale: Any | None = None
+) -> dict[str, Any] | None:
     if len(line) < 80:
         return None
     parts = line.split()
@@ -326,7 +362,13 @@ def parse_lunar_line(line: str, line_number: int) -> dict[str, Any] | None:
     tt_hours = _parse_hms(parts[1])
     jd_tt = calendar_to_jd(raw_year, raw_month, raw_day, tt_hours)
     year_fraction = float(raw_year) + (float(raw_month) - 0.5) / 12.0
-    delta_t = delta_t_lunar_seconds(year_fraction)
+    fallback_delta_t = delta_t_lunar_seconds(year_fraction)
+    delta_t, delta_t_source = _catalog_delta_t_seconds(
+        timescale=timescale,
+        jd_tt=jd_tt,
+        year=raw_year,
+        fallback_seconds=fallback_delta_t,
+    )
     delta_t_hours = delta_t / 3600.0
     jd_ut = jd_tt - delta_t / 86400.0
     year, month, day, hour_utc = julian_to_calendar(jd_ut, raw_year)
@@ -381,7 +423,8 @@ def parse_lunar_line(line: str, line_number: int) -> dict[str, Any] | None:
         "latitude": latitude,
         "longitude": longitude_east,
         "delta_t_seconds": delta_t,
-        "delta_t_details_seconds": delta_t_details_seconds(year, month),
+        "delta_t_details_seconds": delta_t,
+        "delta_t_source": delta_t_source,
         "jd_tt": jd_tt,
         "jd_ut": jd_ut,
         "raw_longitude_west": raw_longitude_west,
@@ -428,6 +471,7 @@ def _format_solar_details(event: dict[str, Any]) -> dict[str, Any]:
         "eclipse_type": event["type_label"],
         "date": event["date_label"],
         "time_utc": event["utc_label"],
+        "delta_t_source": event["delta_t_source"],
         "stats": [
             {"label": "DATE", "value": event["date_label"], "accent": "blue"},
             {"label": "MAX COVERAGE", "value": f"{event['coverage'] * 100.0:.1f}%", "accent": event["eclipse_type"]},
@@ -435,7 +479,7 @@ def _format_solar_details(event: dict[str, Any]) -> dict[str, Any]:
             {"label": "GAMMA FACTOR", "value": f"{event['gamma_factor']:+.4f}", "accent": "gold"},
             {"label": "MAX LATITUDE", "value": f"{event['latitude']:.3f}°", "accent": "green"},
             {"label": "MAX LONGITUDE", "value": f"{event['longitude']:.3f}°", "accent": "green"},
-            {"label": "DELTA T", "value": f"{event['delta_t_details_seconds']:.2f} s", "accent": "cyan"},
+            {"label": "DELTA T", "value": f"{event['delta_t_seconds']:.2f} s", "accent": "cyan"},
         ],
         "cities_available": False,
         "cities_note": "The original desktop widget obtains the city visibility table through its legacy UDP city service. The current FastAPI adapter does not expose that service yet, so no city rows are fabricated.",
@@ -454,7 +498,7 @@ def _format_lunar_details(event: dict[str, Any]) -> dict[str, Any]:
         {"label": "SAROS CYCLE", "value": str(event["saros"]), "accent": "purple"},
         {"label": "MAX LATITUDE (GE)", "value": f"{event['latitude']:.3f}°", "accent": "green"},
         {"label": "MAX LONGITUDE (GE)", "value": f"{event['longitude']:.3f}°", "accent": "green"},
-        {"label": "DELTA T", "value": f"{event['delta_t_details_seconds']:.2f} s", "accent": "cyan"},
+        {"label": "DELTA T", "value": f"{event['delta_t_seconds']:.2f} s", "accent": "cyan"},
     ]
     totality_minutes = event.get("totality_duration_minutes", event.get("dur_u3u2"))
     if event["type_number"] in (4, 5) and totality_minutes is not None:
@@ -469,6 +513,7 @@ def _format_lunar_details(event: dict[str, Any]) -> dict[str, Any]:
         "eclipse_type": event["type_label"],
         "date": event["date_label"],
         "time_utc": event["utc_label"],
+        "delta_t_source": event["delta_t_source"],
         "stats": stats,
         "visibility_note": "A lunar eclipse is visible from the night hemisphere of Earth, wherever the Moon is above the horizon.",
         "cities_available": False,
@@ -488,28 +533,37 @@ class EclipseCatalog:
 
     def __init__(self, directory: Path) -> None:
         self.directory = directory
+        self.timescale: Any | None = None
         self.paths = CatalogPaths(
             solar=directory / "Eclipse_de_soare.txt",
             lunar=directory / "Eclipse_de_luna.txt",
             countries=directory / "CountryPoints.csv",
         )
 
+    def set_timescale(self, timescale: Any) -> None:
+        "Attach the engine IERS-backed timescale and invalidate parsed rows."
+        if not callable(getattr(timescale, "tt_jd", None)):
+            raise TypeError("The catalogue requires a Skyfield Timescale with tt_jd().")
+        self.timescale = timescale
+        self.__dict__.pop("solar_events", None)
+        self.__dict__.pop("lunar_events", None)
+
     @cached_property
     def solar_events(self) -> list[dict[str, Any]]:
-        return self._load_file(self.paths.solar, parse_solar_line)
+        return self._load_file(self.paths.solar, parse_solar_line, self.timescale)
 
     @cached_property
     def lunar_events(self) -> list[dict[str, Any]]:
-        return self._load_file(self.paths.lunar, parse_lunar_line)
+        return self._load_file(self.paths.lunar, parse_lunar_line, self.timescale)
 
     @staticmethod
-    def _load_file(path: Path, parser) -> list[dict[str, Any]]:
+    def _load_file(path: Path, parser, timescale: Any | None = None) -> list[dict[str, Any]]:
         if not path.is_file():
             return []
         events: list[dict[str, Any]] = []
         with path.open("r", encoding="utf-8-sig", errors="replace") as stream:
             for line_number, line in enumerate(stream, start=1):
-                event = parser(line, line_number)
+                event = parser(line, line_number, timescale=timescale)
                 if event is not None:
                     events.append(event)
         return events
