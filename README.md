@@ -31,6 +31,7 @@ The browser edition is a separate rendering and application layer related to the
 ## 📖 Contents
 
 - [Overview](#-overview)
+- [Art Gallery](#-art-gallery)
 - [Feature tour](#-feature-tour)
 - [Architecture](#-architecture)
 - [Astronomy and data model](#-astronomy-and-data-model)
@@ -50,6 +51,88 @@ The browser edition is a separate rendering and application layer related to the
 - [Credits](#-credits)
 - [Contributing](#-contributing)
 - [License](#-license)
+
+---
+## 🎨 Art Gallery
+
+A visual collection of screenshots from **Eclipse Simulator — 3D Browser Edition**. Each image is shown at a large size so the details of the 3D scene remain visible. Replace the short italic text below each image with your own English explanation.
+
+<div align="center">
+<table>
+<tr>
+<td align="center" width="50%">
+  <img src="docs/images/art-gallery/01.png" alt="Eclipse Simulator screenshot 1" width="100%" />
+  <br />
+  <em>Add your English description for image 01 here.</em>
+</td>
+<td align="center" width="50%">
+  <img src="docs/images/art-gallery/02.png" alt="Eclipse Simulator screenshot 2" width="100%" />
+  <br />
+  <em>Add your English description for image 02 here.</em>
+</td>
+</tr>
+<tr>
+<td align="center" width="50%">
+  <img src="docs/images/art-gallery/03.png" alt="Eclipse Simulator screenshot 3" width="100%" />
+  <br />
+  <em>Add your English description for image 03 here.</em>
+</td>
+<td align="center" width="50%">
+  <img src="docs/images/art-gallery/04.png" alt="Eclipse Simulator screenshot 4" width="100%" />
+  <br />
+  <em>Add your English description for image 04 here.</em>
+</td>
+</tr>
+<tr>
+<td align="center" width="50%">
+  <img src="docs/images/art-gallery/05.png" alt="Eclipse Simulator screenshot 5" width="100%" />
+  <br />
+  <em>Add your English description for image 05 here.</em>
+</td>
+<td align="center" width="50%">
+  <img src="docs/images/art-gallery/06.png" alt="Eclipse Simulator screenshot 6" width="100%" />
+  <br />
+  <em>Add your English description for image 06 here.</em>
+</td>
+</tr>
+<tr>
+<td align="center" width="50%">
+  <img src="docs/images/art-gallery/07.png" alt="Eclipse Simulator screenshot 7" width="100%" />
+  <br />
+  <em>Add your English description for image 07 here.</em>
+</td>
+<td align="center" width="50%">
+  <img src="docs/images/art-gallery/08.png" alt="Eclipse Simulator screenshot 8" width="100%" />
+  <br />
+  <em>Add your English description for image 08 here.</em>
+</td>
+</tr>
+<tr>
+<td align="center" width="50%">
+  <img src="docs/images/art-gallery/09.png" alt="Eclipse Simulator screenshot 9" width="100%" />
+  <br />
+  <em>Add your English description for image 09 here.</em>
+</td>
+<td align="center" width="50%">
+  <img src="docs/images/art-gallery/10.png" alt="Eclipse Simulator screenshot 10" width="100%" />
+  <br />
+  <em>Add your English description for image 10 here.</em>
+</td>
+</tr>
+<tr>
+<td align="center" width="50%">
+  <img src="docs/images/art-gallery/11.png" alt="Eclipse Simulator screenshot 11" width="100%" />
+  <br />
+  <em>Add your English description for image 11 here.</em>
+</td>
+<td align="center" width="50%">
+  <img src="docs/images/art-gallery/12.png" alt="Eclipse Simulator screenshot 12" width="100%" />
+  <br />
+  <em>Add your English description for image 12 here.</em>
+</td>
+</tr>
+</table>
+</div>
 
 ---
 
@@ -285,6 +368,7 @@ The recorded output is a capture of the Cesium scene, not a recording of the HTM
 The Help interface includes searchable entries and guide sections for the main browser controls. It also distinguishes controls that exist in the Unreal desktop project but have not been ported to the browser edition.
 
 This is intentional: the web UI should not advertise inactive controls as working features.
+
 
 ---
 
