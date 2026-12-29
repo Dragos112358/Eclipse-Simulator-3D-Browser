@@ -23,7 +23,7 @@ The browser edition is a separate rendering and application layer related to the
 </div>
 
 <!-- ACTIVE_BROWSER_LINK_START -->
-## [🌐 Active Browser Link](https://printer-released-therefore-sciences.trycloudflare.com)
+## [🌐 Active Browser Link](https://citations-kinds-infrared-amendment.trycloudflare.com)
 <!-- ACTIVE_BROWSER_LINK_END -->
 
 ---
