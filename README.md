@@ -158,6 +158,19 @@ A visual tour of **Eclipse Simulator — 3D Browser Edition**, presented as a se
 ---
 ---
 
+## 🌌 A Massive 30,000-Year Eclipse Catalogue
+
+**Explore 143,536 solar and lunar eclipses spanning 13,000 BC to 17,000 AD.**
+
+- **71,264 solar eclipses**
+- **72,272 lunar eclipses**
+- Based on the **John Irwin 2021 catalogue**.
+- A searchable, filterable and sortable catalogue browser lets you explore this enormous historical and future dataset by eclipse type, date range, magnitude/coverage, Saros series and available location filters.
+
+This long-term catalogue is one of the simulator's key features: it brings more than thirty millennia of solar and lunar eclipse events into one interactive astronomy environment.
+
+---
+
 ## 🌍 Overview
 
 **Eclipse Simulator — 3D Browser Edition** is an interactive web application for exploring the Earth, observing celestial bodies and investigating solar and lunar eclipses. The experience brings eclipse geometry into an explorable 3D environment, including 3D umbra and penumbra cones, ground-level drone observation, and visual details of totality such as the diamond ring and Baily's beads.
@@ -318,6 +331,9 @@ The application uses physical body radii and observer distances from the astrono
 ### 📚 9. Solar and lunar eclipse catalogue
 
 The catalogue browser supports both solar and lunar events.
+
+The catalogue is built around the John Irwin 2021 catalogue and covers **71,264 solar eclipses** and **72,272 lunar eclipses**, spanning **13,000 BC to 17,000 AD** — a total of **143,536 eclipse events**. Its searchable, filterable and sortable interface makes this extensive dataset practical to explore.
+
 
 **Solar eclipse classes:** Total, Annular, Hybrid and Partial.
 
