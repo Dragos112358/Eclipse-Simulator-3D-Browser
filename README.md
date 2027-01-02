@@ -4,7 +4,7 @@
 
 ### Explore eclipses, fly above a real 3D Earth, and observe the Solar System from your browser.
 
-A browser-based 3D astronomy and eclipse exploration environment built with **CesiumJS**, **React**, **TypeScript**, **Python**, **FastAPI** and **Skyfield**. It combines a navigable 3D Earth, a controllable drone, astronomical time controls, live celestial tracking, a solar/lunar eclipse catalogue and optional video export.
+A browser-based 3D astronomy and eclipse exploration environment built with **CesiumJS**, **React**, **TypeScript**, **Python**, **FastAPI** and **Skyfield**. It combines a navigable 3D Earth, a controllable drone with ground-level and aerial observation, interactive 3D umbra and penumbra cones, eclipse-shadow geometry, diamond-ring and Baily's beads visualisation, astronomical time controls, live celestial tracking, a solar/lunar eclipse catalogue and optional video export.
 
 The browser edition is a separate rendering and application layer related to the original Unreal Engine project. It reuses the original Python astronomy implementation through a carefully isolated backend adapter; it does **not** embed Unreal Engine in the browser.
 
@@ -23,7 +23,9 @@ The browser edition is a separate rendering and application layer related to the
 </div>
 
 <!-- ACTIVE_BROWSER_LINK_START -->
-## [🌐 Active Browser Link](https://women-regression-away-abroad.trycloudflare.com)
+## [🌐 Launch the Simulator in Your Browser](https://women-regression-away-abroad.trycloudflare.com)
+
+Open the live simulator directly in a modern WebGL-capable browser: **click the link above — no desktop application installation is required.**
 <!-- ACTIVE_BROWSER_LINK_END -->
 
 > **Initial Cesium terrain loading:** On a typical first load, allow approximately **10–12 seconds** for terrain tiles to appear and begin refining. The exact time depends on network speed, device performance and the amount of visible 3D content.
@@ -158,7 +160,7 @@ A visual tour of **Eclipse Simulator — 3D Browser Edition**, presented as a se
 
 ## 🌍 Overview
 
-**Eclipse Simulator — 3D Browser Edition** is an interactive web application for exploring the Earth, observing celestial bodies and investigating solar and lunar eclipses.
+**Eclipse Simulator — 3D Browser Edition** is an interactive web application for exploring the Earth, observing celestial bodies and investigating solar and lunar eclipses. The experience brings eclipse geometry into an explorable 3D environment, including 3D umbra and penumbra cones, ground-level drone observation, and visual details of totality such as the diamond ring and Baily's beads.
 
 The application combines a CesiumJS 3D globe with a React interface and a Python astronomy backend. The frontend is responsible for the scene, camera, drone movement, time controls, user interface and visual presentation. The backend provides calculations that are not suitable for being duplicated in the browser: eclipse circumstances, the global central eclipse path, catalogue parsing and apparent celestial positions.
 
@@ -166,7 +168,7 @@ The project is designed around three complementary activities:
 
 1. **Explore the Earth.** Navigate a geospatial 3D globe, move a drone over streamed terrain, choose observation perspectives and set precise observer coordinates.
 2. **Explore the sky.** Advance or reverse astronomical time, select the Sun, Moon or planets, follow celestial targets and inspect live observational telemetry.
-3. **Explore eclipses.** Calculate local solar-eclipse circumstances, browse historical solar and lunar events, inspect catalogue details and display a central solar-eclipse path on the globe.
+3. **Explore eclipses.** Inspect the 3D umbra and penumbra cones and their ground projection, observe eclipse geometry from the drone near the surface, explore the diamond-ring effect and Baily's beads, calculate local solar-eclipse circumstances, browse historical solar and lunar events, and display the central eclipse path on the globe.
 
 The browser edition is intended for educational exploration, visual demonstration, astronomy enthusiasts, eclipse planning and continued development of the original simulator in a web-native environment.
 
@@ -184,6 +186,7 @@ The browser edition is intended for educational exploration, visual demonstratio
 - Blue Marble map fallback in the Location Placement interface.
 - Camera movement from low altitude to a global Earth view.
 - Map and scene interaction, including point selection and teleportation.
+- Ground-level and aerial viewpoints for examining the terrain and eclipse environment.
 
 Terrain and imagery are external streamed resources. A Cesium ion token is required for the ion-hosted terrain and imagery assets; the browser can still use the configured fallback imagery when ion resources are unavailable.
 
@@ -1047,7 +1050,7 @@ The in-app Help guide explicitly identifies several desktop capabilities that ar
 - Moon-surface flight mode.
 - The original desktop multi-entry saved-location library (the browser version has its own bookmark manager and persistent launch settings).
 
-The browser build does calculate and display a **2D central eclipse path / corridor** on the 3D globe. That is not equivalent to the desktop application's physical 3D shadow-cone renderer.
+The browser experience includes the physical 3D umbra and penumbra cone visualisation, 3D ground-projection geometry, drone-based observation from near ground level, and the diamond-ring and Baily's beads effects. These are part of the interactive eclipse-observation experience, rather than being limited to a 2D central eclipse path overlay.
 
 ### Data availability
 
