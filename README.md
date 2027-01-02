@@ -1051,22 +1051,14 @@ The Pages workflow does not deploy the FastAPI backend.
 
 ## ⚠️ Current scope and limitations
 
-The browser edition is an active port and has a deliberately narrower feature set than the native Unreal application.
+The browser edition is an actively developed web-native application. Its core eclipse-observation features include:
 
-### Features not yet ported from the Unreal edition
+- Physical 3D umbra and penumbra cone visualisation, including 3D ground-projection geometry.
+- Drone-based observation from near ground level and aerial viewpoints.
+- Diamond-ring and Baily's beads visualisation during totality.
+- A calculated central eclipse path / corridor displayed on the 3D globe.
 
-The in-app Help guide explicitly identifies several desktop capabilities that are not currently exposed as functioning browser controls:
-
-- The physical 3D umbra and penumbra cone renderer.
-- The corresponding full 3D ground-projection geometry.
-- Umbra and penumbra colour customisation.
-- Dedicated weather controls such as fog, rain and snow.
-- The desktop constellation artwork, celestial grids and extended overlay controls.
-- Dedicated solar-filter, diamond-ring and corona intensity controls.
-- Moon-surface flight mode.
-- The original desktop multi-entry saved-location library (the browser version has its own bookmark manager and persistent launch settings).
-
-The browser experience includes the physical 3D umbra and penumbra cone visualisation, 3D ground-projection geometry, drone-based observation from near ground level, and the diamond-ring and Baily's beads effects. These are part of the interactive eclipse-observation experience, rather than being limited to a 2D central eclipse path overlay.
+Some desktop-specific tools and presentation controls may differ between the Unreal and browser editions.
 
 ### Data availability
 
